@@ -9,11 +9,13 @@ import {
   FolderOpen,
   FolderPlus,
   Pencil,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { useMemo, useRef, useState, type DragEvent } from 'react';
 import { isImeComposing } from '@/lib/keyboard';
+import { filterTree } from '@/lib/tree-filter';
 import {
   baseName,
   canMoveFolderInto,
@@ -190,9 +192,17 @@ export default function DocumentTree({
   const [dragged, setDragged] = useState<Dragged | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The search word, and the folders closed by hand while it's in use (a search opens them all).
+  const [query, setQuery] = useState('');
+  const [searchClosed, setSearchClosed] = useState<Set<string>>(new Set());
+  const searching = query.trim() !== '';
   const busy = working !== null; // see the `working` prop
 
-  const tree = useMemo(() => buildTree(documents, folders), [documents, folders]);
+  const fullTree = useMemo(() => buildTree(documents, folders), [documents, folders]);
+  const tree = useMemo(
+    () => filterTree(fullTree, query.trim().toLowerCase()) ?? { ...fullTree, children: [] },
+    [fullTree, query],
+  );
 
   const expand = (path: string) => {
     if (path) setExpandedFolders((prev) => new Set(prev).add(path));
@@ -207,6 +217,14 @@ export default function DocumentTree({
   };
 
   const toggleFolder = (path: string) => {
+    if (searching) {
+      setSearchClosed((prev) => {
+        const next = new Set(prev);
+        if (!next.delete(path)) next.add(path);
+        return next;
+      });
+      return;
+    }
     const newExpanded = new Set(expandedFolders);
     if (newExpanded.has(path)) {
       newExpanded.delete(path);
@@ -439,6 +457,7 @@ export default function DocumentTree({
                 isSelected ? 'text-slate-800' : 'text-slate-700'
               }`}
               onClick={() => toggleDocument(doc.id)}
+              title={doc.filename}
             >
               {node.name}
             </p>
@@ -459,7 +478,7 @@ export default function DocumentTree({
     }
 
     if (node.type === 'folder') {
-      const isExpanded = expandedFolders.has(node.path);
+      const isExpanded = searching ? !searchClosed.has(node.path) : expandedFolders.has(node.path);
       const folderDocIds = node.documentIds;
       const allFolderSelected = folderDocIds.length > 0 && folderDocIds.every((id) => selectedIds.includes(id));
       const someFolderSelected = folderDocIds.some((id) => selectedIds.includes(id)) && !allFolderSelected;
@@ -552,6 +571,7 @@ export default function DocumentTree({
                     )}
                   </div>
                 )}
+                {!searching && (
                 <button
                   onClick={() => deleteFolder(node)}
                   disabled={busy}
@@ -560,6 +580,7 @@ export default function DocumentTree({
                 >
                   <Trash2 className="w-4 h-4 text-red-500 hover:text-red-600" />
                 </button>
+                )}
               </>
             )}
           </div>
@@ -626,10 +647,38 @@ export default function DocumentTree({
           </button>
         </div>
       )}
+      {!isEmpty && (
+        <div className="flex items-center gap-2 px-3 py-2 border-b border-slate-200 bg-white">
+          <Search className="w-4 h-4 text-slate-400 flex-shrink-0" />
+          <input
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSearchClosed(new Set());
+            }}
+            placeholder="Search documents and folders"
+            aria-label="Search documents and folders"
+            className="flex-1 min-w-0 text-sm bg-transparent focus:outline-none"
+          />
+          {query && (
+            <button onClick={() => setQuery('')} aria-label="Clear search" title="Clear search">
+              <X className="w-3.5 h-3.5 text-slate-500" />
+            </button>
+          )}
+        </div>
+      )}
       <div className="divide-y divide-slate-100">
         {editing?.mode === 'create' && editing.parent === TOP_LEVEL && createRow(TOP_LEVEL, 0)}
         {tree.children.map((child) => renderNode(child, 0))}
       </div>
+      {searching && tree.children.length === 0 && (
+        <p className="text-sm text-slate-500 text-center py-4">
+          Nothing matches &ldquo;{query.trim()}&rdquo;.{' '}
+          <button onClick={() => setQuery('')} className="underline">
+            Clear search
+          </button>
+        </p>
+      )}
       {isEmpty && !editing && (
         <p className="text-sm text-slate-400 text-center py-4">
           No documents yet. Upload some to get started!

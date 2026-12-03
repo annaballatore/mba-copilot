@@ -5,6 +5,7 @@ A RAG-powered document Q&A system for MBA students.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import io
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 from urllib.parse import urlparse
 
 import fitz  # PyMuPDF
+import httpx
 import tiktoken
 from docx import Document
 from dotenv import load_dotenv
@@ -1222,6 +1224,307 @@ async def embed_batch(request: dict[str, Any]) -> dict[str, Any]:
     except Exception as e:
         logger.exception("Error embedding batch")
         raise HTTPException(status_code=500, detail="Failed to embed the batch.") from e
+
+
+# =============================================================================
+# Canvas sync
+#
+# The Canvas address and token live only in server environment variables (CANVAS_URL,
+# CANVAS_TOKEN, optionally CANVAS_EXCLUDE_COURSES). The browser asks these routes what is
+# new, then has each file fetched and parsed here, and embeds the chunks through
+# /embed-batch like any upload. Nothing here ever returns the token.
+# =============================================================================
+
+CANVAS_READABLE_TYPES = (".pdf", ".docx", ".pptx", ".txt", ".md")
+CANVAS_MAX_FILE_BYTES = 60 * 1024 * 1024
+CANVAS_TIMEOUT_SECONDS = 60.0
+CANVAS_LOOKUP_CONCURRENCY = 8
+
+
+def _canvas_settings() -> tuple[str, str] | None:
+    """Return the Canvas address and token, or None when Canvas isn't connected."""
+    base = os.environ.get("CANVAS_URL", "").strip().rstrip("/")
+    token = os.environ.get("CANVAS_TOKEN", "").strip()
+    if not base.startswith("https://") or not urlparse(base).hostname or not token:
+        return None
+    return base, token
+
+
+def _require_canvas() -> tuple[str, str]:
+    settings = _canvas_settings()
+    if settings is None:
+        raise HTTPException(status_code=409, detail="Canvas is not connected.")
+    return settings
+
+
+def _canvas_excluded_words() -> list[str]:
+    raw = os.environ.get("CANVAS_EXCLUDE_COURSES", "")
+    return [word.strip().lower() for word in raw.split(",") if word.strip()]
+
+
+def _canvas_name(name: str) -> str:
+    """A Canvas course or file name as one path segment: no slashes or other path characters."""
+    return re.sub(r'[\\/:*?"<>|]+', "_", name).strip()[:100]
+
+
+def _canvas_file_name(name: str) -> str:
+    """A Canvas file name as one path segment, cut to 100 characters but keeping its extension."""
+    cleaned = re.sub(r'[\\/:*?"<>|]+', "_", name).strip()
+    if len(cleaned) <= 100:
+        return cleaned
+    stem, dot, extension = cleaned.rpartition(".")
+    if not dot or len(extension) > 10:
+        return cleaned[:100]
+    return f"{stem[: 100 - len(extension) - 1]}.{extension}"
+
+
+def _canvas_time(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+async def _canvas_pages(
+    client: httpx.AsyncClient, base: str, token: str, path: str, params: dict[str, Any]
+) -> list[Any]:
+    """Every item of a paginated Canvas list, following only links on the Canvas host."""
+    host = urlparse(base).netloc
+    headers = {"Authorization": f"Bearer {token}"}
+    items: list[Any] = []
+    url: str | None = f"{base}{path}"
+    query: dict[str, Any] | None = params
+    while url:
+        response = await client.get(url, headers=headers, params=query)
+        response.raise_for_status()
+        data = response.json()
+        if isinstance(data, list):
+            items.extend(data)
+        url = response.links.get("next", {}).get("url")
+        if url and urlparse(url).netloc != host:
+            break
+        query = None  # the next link already carries the query
+    return items
+
+
+def _canvas_error(error: Exception) -> HTTPException:
+    """A clean message for a failed Canvas call; the details go to the log."""
+    logger.warning("Canvas request failed: %s", type(error).__name__)
+    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403):
+        return HTTPException(
+            status_code=502, detail="Canvas didn't allow that. The token may have expired."
+        )
+    return HTTPException(status_code=502, detail="Canvas could not be reached.")
+
+
+@app.get("/canvas/status")
+async def canvas_status() -> dict[str, Any]:
+    """Whether Canvas is connected and the token works. Never includes the token."""
+    settings = _canvas_settings()
+    if settings is None:
+        return {"connected": False, "reason": "Not connected"}
+    base, token = settings
+    try:
+        async with httpx.AsyncClient(timeout=CANVAS_TIMEOUT_SECONDS) as client:
+            response = await client.get(
+                f"{base}/api/v1/users/self", headers={"Authorization": f"Bearer {token}"}
+            )
+    except httpx.HTTPError:
+        return {"connected": False, "reason": "Canvas could not be reached."}
+    if response.status_code in (401, 403):
+        return {"connected": False, "reason": "Canvas rejected the token. It may have expired."}
+    if not response.is_success:
+        return {"connected": False, "reason": "Canvas could not be reached."}
+    return {"connected": True, "host": urlparse(base).hostname}
+
+
+@app.get("/canvas/courses")
+async def canvas_courses() -> dict[str, Any]:
+    """The student's active and past Canvas courses, minus the ones excluded by name."""
+    base, token = _require_canvas()
+    excluded = _canvas_excluded_words()
+    found: dict[int, str] = {}
+    try:
+        async with httpx.AsyncClient(timeout=CANVAS_TIMEOUT_SECONDS) as client:
+            for state in ("active", "completed"):
+                listed = await _canvas_pages(
+                    client,
+                    base,
+                    token,
+                    "/api/v1/courses",
+                    {"enrollment_state": state, "per_page": 100},
+                )
+                for course in listed:
+                    name = course.get("name")
+                    course_id = course.get("id")
+                    if not isinstance(course_id, int) or not isinstance(name, str) or not name:
+                        continue
+                    if not any(word in name.lower() for word in excluded):
+                        found[course_id] = name
+    except httpx.HTTPError as e:
+        raise _canvas_error(e) from e
+    return {"courses": [{"id": i, "name": n} for i, n in found.items()]}
+
+
+def _stored_versions(path: str) -> list[dict[str, Any]]:
+    """The documents stored at exactly ``path``: their IDs and upload times."""
+    results = get_pinecone_index().query(
+        vector=[0.0] * config.EMBEDDING_DIMENSIONS,
+        top_k=10,
+        include_metadata=True,
+        filter={"filename": {"$eq": path}, "is_first_chunk": {"$eq": True}},
+    )
+    return [
+        {
+            "id": (m.metadata or {}).get("document_id"),
+            "uploaded_at": (m.metadata or {}).get("uploaded_at"),
+        }
+        for m in results.matches
+    ]
+
+
+def _canvas_change(file: dict[str, Any], stored: list[dict[str, Any]]) -> str | None:
+    """Classify a Canvas file as new, updated, or None when the stored copy is current."""
+    if not stored:
+        return "new"
+    changed = _canvas_time(file.get("modified_at") or file.get("updated_at"))
+    uploaded = [t for t in (_canvas_time(v.get("uploaded_at")) for v in stored) if t]
+    if changed and uploaded and changed > max(uploaded):
+        return "updated"
+    return None
+
+
+@app.post("/canvas/plan")
+async def canvas_plan(request: dict[str, Any]) -> dict[str, Any]:
+    """Compare one course's Canvas files with what is stored: which are new, which changed."""
+    base, token = _require_canvas()
+    course_id = request.get("course_id")
+    if not isinstance(course_id, int) or isinstance(course_id, bool):
+        raise HTTPException(status_code=400, detail="Missing course_id")
+    try:
+        async with httpx.AsyncClient(timeout=CANVAS_TIMEOUT_SECONDS) as client:
+            course = await client.get(
+                f"{base}/api/v1/courses/{course_id}", headers={"Authorization": f"Bearer {token}"}
+            )
+            course.raise_for_status()
+            course_name = course.json().get("name") or f"Course {course_id}"
+            if any(word in course_name.lower() for word in _canvas_excluded_words()):
+                raise HTTPException(status_code=400, detail="This course is excluded.")
+            try:
+                files = await _canvas_pages(
+                    client, base, token, f"/api/v1/courses/{course_id}/files", {"per_page": 100}
+                )
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code in (401, 403):
+                    return {"course": course_name, "unavailable": True, "items": []}
+                raise
+    except httpx.HTTPError as e:
+        raise _canvas_error(e) from e
+
+    folder = _canvas_name(course_name)
+    candidates: list[tuple[dict[str, Any], str]] = []
+    unsupported = 0
+    locked: list[str] = []
+    for file in files:
+        filename = file.get("filename")
+        if not isinstance(filename, str) or not filename.lower().endswith(CANVAS_READABLE_TYPES):
+            unsupported += 1
+        elif not file.get("url") or not isinstance(file.get("id"), int):
+            locked.append(filename)
+        else:
+            try:
+                candidates.append(
+                    (file, clean_document_path(f"{folder}/{_canvas_file_name(filename)}"))
+                )
+            except ValueError:
+                unsupported += 1
+
+    gate = asyncio.Semaphore(CANVAS_LOOKUP_CONCURRENCY)
+
+    async def lookup(path: str) -> list[dict[str, Any]]:
+        async with gate:
+            return await asyncio.to_thread(_stored_versions, path)
+
+    stored = await asyncio.gather(*(lookup(path) for _, path in candidates))
+    items: list[dict[str, Any]] = []
+    for (file, path), versions in zip(candidates, stored, strict=True):
+        kind = _canvas_change(file, versions)
+        if kind:
+            items.append(
+                {
+                    "file_id": file["id"],
+                    "path": path,
+                    "kind": kind,
+                    "modified_at": file.get("modified_at") or file.get("updated_at"),
+                    "replace_ids": [v["id"] for v in versions if v.get("id")],
+                }
+            )
+    return {
+        "course": course_name,
+        "items": items,
+        "unchanged": len(candidates) - len(items),
+        "unsupported": unsupported,
+        "locked": locked,
+    }
+
+
+async def _canvas_download(base: str, token: str, file_id: int) -> bytes:
+    """Download one Canvas file. The token is sent only to the Canvas host itself."""
+    headers = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient(timeout=CANVAS_TIMEOUT_SECONDS, follow_redirects=True) as client:
+        meta = await client.get(f"{base}/api/v1/files/{file_id}", headers=headers)
+        meta.raise_for_status()
+        info = meta.json()
+        size = info.get("size")
+        if isinstance(size, int) and size > CANVAS_MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="This file is too large to sync.")
+        url = info.get("url")
+        if not isinstance(url, str) or urlparse(url).scheme != "https":
+            raise HTTPException(status_code=409, detail="Canvas gave no download link (locked).")
+        same_host = urlparse(url).netloc == urlparse(base).netloc
+        response = await client.get(url, headers=headers if same_host else None)
+        response.raise_for_status()
+        if len(response.content) > CANVAS_MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="This file is too large to sync.")
+        return response.content
+
+
+@app.post("/canvas/extract")
+async def canvas_extract(request: dict[str, Any]) -> dict[str, Any]:
+    """Phase 1 for a Canvas file: download and parse it, like /extract.
+
+    The browser embeds the returned chunks through /embed-batch. A file with no readable
+    text (a scan, say) answers ``{"no_text": true}`` instead of an error.
+    """
+    base, token = _require_canvas()
+    file_id = request.get("file_id")
+    path = request.get("path")
+    if not isinstance(file_id, int) or isinstance(file_id, bool) or not isinstance(path, str):
+        raise HTTPException(status_code=400, detail="Missing file_id or path")
+    try:
+        path = clean_document_path(path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail="Invalid path") from e
+    if not path.lower().endswith(CANVAS_READABLE_TYPES):
+        raise HTTPException(status_code=400, detail="Unsupported file type")
+    replace_ids = _check_replace_ids(request.get("replace_ids"))
+    try:
+        content = await _canvas_download(base, token, file_id)
+        return await _extract_and_dedupe(
+            _make_file_obj(content, path), path, replace_ids=replace_ids
+        )
+    except HTTPException as e:
+        if e.status_code == 400 and e.detail == "No content to process":
+            return {"no_text": True}
+        raise
+    except httpx.HTTPError as e:
+        raise _canvas_error(e) from e
+    except Exception as e:
+        logger.exception("Error extracting Canvas file")
+        raise HTTPException(status_code=500, detail="Failed to extract the document.") from e
 
 
 @app.get("/health")

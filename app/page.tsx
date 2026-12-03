@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDropzone, type DropEvent } from 'react-dropzone';
 import ReactMarkdown from 'react-markdown';
+import CanvasSync from './components/CanvasSync';
 import DocumentTree from './components/DocumentTree';
 import PasswordGate from './components/PasswordGate';
 import SetupDiagnostics from './components/SetupDiagnostics';
@@ -134,6 +135,8 @@ export default function Home() {
   // Why the last upload failed. Unlike `error`, it stays until dismissed: the fix it
   // describes (e.g. a Public Blob store) takes longer to read than a 5-second banner.
   const [uploadError, setUploadError] = useState<string | null>(null);
+  // null: follow the documents (the upload area is open while there are none); a click sets it.
+  const [uploadAreaOpen, setUploadAreaOpen] = useState<boolean | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(320); // Default 320px (was w-80 = 20rem = 320px)
   const [isResizing, setIsResizing] = useState(false);
@@ -579,6 +582,7 @@ export default function Home() {
   // Uploads also wait for the document list to load: each one replaces the documents the
   // list shows at its path, so without the list it would add a duplicate instead.
   const uploadsOff = isUploading || treeWork !== null || !documentsLoaded;
+  const showUploadArea = uploadAreaOpen ?? (documentsLoaded && documents.length === 0);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
@@ -619,6 +623,13 @@ export default function Home() {
   };
 
   // The tree reports its changes here; the ref lets processFiles see one at once.
+  // A file the Canvas sync added or replaced: shown straight away, like an upload's.
+  const handleDocumentSynced = (doc: Document, replacedIds: string[]) => {
+    documentsRef.current = withUploadedDocument(documentsRef.current, doc, replacedIds);
+    setDocuments((prev) => withUploadedDocument(prev, doc, replacedIds));
+    setSelectedDocIds((prev) => (prev.includes(doc.id) ? prev : [...prev, doc.id]));
+  };
+
   const changeTreeWork = (work: string | null) => {
     treeWorkRef.current = work;
     setTreeWork(work);
@@ -755,7 +766,7 @@ export default function Home() {
           }}
         >
           <div className="p-4 border-b border-slate-200">
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center justify-between mb-3">
               <h2 className="font-semibold text-slate-800">Documents</h2>
               <button
                 onClick={() => setSidebarOpen(false)}
@@ -765,6 +776,18 @@ export default function Home() {
               </button>
             </div>
 
+            {!showUploadArea && (
+              <button
+                onClick={() => setUploadAreaOpen(true)}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-columbia-700 border border-columbia-300 hover:bg-columbia-50 rounded-lg transition-colors"
+              >
+                <Upload className="w-4 h-4" />
+                Add documents
+              </button>
+            )}
+
+            {showUploadArea && (
+              <>
             {/* Upload Area */}
             <div
               {...getRootProps()}
@@ -797,6 +820,16 @@ export default function Home() {
               <FolderUp className="w-4 h-4" />
               Upload Folder
             </button>
+            {documents.length > 0 && (
+              <button
+                onClick={() => setUploadAreaOpen(false)}
+                className="w-full mt-1 text-xs text-slate-500 hover:text-slate-700"
+              >
+                Hide upload area
+              </button>
+            )}
+              </>
+            )}
 
             {uploadStatus && (
               <p
@@ -820,10 +853,18 @@ export default function Home() {
                 </button>
               </div>
             )}
+
+            <CanvasSync
+              canStart={!uploadsOff}
+              onWorkingChange={changeTreeWork}
+              embed={embedInBatches}
+              discard={discardDocument}
+              onDocumentSynced={handleDocumentSynced}
+            />
           </div>
 
           {/* Document Tree */}
-          <div className="flex-1 overflow-y-auto p-4">
+          <div className="flex-1 overflow-y-auto p-3">
             {/* Always shown, so a student can create folders before uploading anything */}
             <DocumentTree
               documents={documents}
