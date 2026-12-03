@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -16,6 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDropzone, type DropEvent } from 'react-dropzone';
 import ReactMarkdown from 'react-markdown';
+import Bookshelf from './components/Bookshelf';
 import CanvasSync from './components/CanvasSync';
 import DocumentTree from './components/DocumentTree';
 import PasswordGate from './components/PasswordGate';
@@ -32,6 +34,7 @@ import type {
   UploadResponse,
 } from './types';
 import { DEFAULT_SETTINGS } from './types';
+import { buildCourses, type Course } from '@/lib/courses';
 import { summarizeUploads } from '@/lib/upload-summary';
 import {
   DESELECTED_KEY,
@@ -152,6 +155,13 @@ export default function Home() {
   const documentsRef = useRef<Document[]>([]);
   const foldersRef = useRef<string[]>([]);
   const treeWorkRef = useRef<string | null>(null);
+  // The open book's folder, or null on the shelf. Each book keeps its own conversation.
+  const [openFolder, setOpenFolder] = useState<string | null>(null);
+  const chatsRef = useRef<Map<string, Message[]>>(new Map());
+
+  const courses = useMemo(() => buildCourses(documents), [documents]);
+  const currentCourse = openFolder ? (courses.find((c) => c.folder === openFolder) ?? null) : null;
+  const accent = currentCourse?.color.cover;
 
   const tokenStats = useMemo(() => {
     // Token counting with model context limits
@@ -671,13 +681,38 @@ export default function Home() {
   };
 
   const suggestedQuestions = [
-    'What are the key concepts in my uploaded materials?',
-    'Summarize the main points from my documents',
+    'What are the key concepts in this class?',
+    'Summarize the main points of this class',
     'Help me understand the frameworks discussed',
     'What are the practical applications mentioned?',
   ];
 
   const searchScope = scopeLabel(selectedDocIds, documents.map((d) => d.id), documentsLoaded);
+
+  // Opening a book searches only that class; closing it brings back the student's own ticks.
+  // A conversation stays with its book. Both wait while an answer is on its way, so it
+  // can't land in the wrong book.
+  const openBook = (course: Course) => {
+    if (isLoading) return;
+    setMessages(chatsRef.current.get(course.folder) ?? []);
+    setInput('');
+    setError(null);
+    setExpandedSources(new Set());
+    setSelectedDocIds(course.documentIds);
+    setOpenFolder(course.folder);
+  };
+
+  const closeBook = () => {
+    if (isLoading) return;
+    if (openFolder) chatsRef.current.set(openFolder, messages);
+    setMessages([]);
+    setInput('');
+    setExpandedSources(new Set());
+    setSelectedDocIds(
+      restoreSelection(documents.map((d) => d.id), readStoredList(DESELECTED_KEY)),
+    );
+    setOpenFolder(null);
+  };
 
   const handleNewChat = () => {
     if (messages.length > 0 && !confirm('Start a new chat? Current conversation will be cleared.')) {
@@ -767,7 +802,9 @@ export default function Home() {
         >
           <div className="p-4 border-b border-slate-200">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-slate-800">Documents</h2>
+              <h2 className="font-semibold text-slate-800">
+                {currentCourse ? 'Contents' : 'Documents'}
+              </h2>
               <button
                 onClick={() => setSidebarOpen(false)}
                 className="p-1 hover:bg-slate-100 rounded lg:hidden"
@@ -776,6 +813,8 @@ export default function Home() {
               </button>
             </div>
 
+            {!currentCourse && (
+              <>
             {!showUploadArea && (
               <button
                 onClick={() => setUploadAreaOpen(true)}
@@ -861,17 +900,30 @@ export default function Home() {
               discard={discardDocument}
               onDocumentSynced={handleDocumentSynced}
             />
+              </>
+            )}
           </div>
 
           {/* Document Tree */}
           <div className="flex-1 overflow-y-auto p-3">
             {/* Always shown, so a student can create folders before uploading anything */}
             <DocumentTree
-              documents={documents}
+              documents={
+                currentCourse
+                  ? documents.filter((d) => currentCourse.documentIds.includes(d.id))
+                  : documents
+              }
               selectedIds={selectedDocIds}
-              onSelectionChange={changeSelection}
+              // Inside a book the ticks only narrow this visit's search: they aren't remembered.
+              onSelectionChange={currentCourse ? setSelectedDocIds : changeSelection}
               onDelete={deleteDocument}
-              folders={folders}
+              folders={
+                currentCourse
+                  ? folders.filter(
+                      (f) => f === currentCourse.folder || f.startsWith(`${currentCourse.folder}/`),
+                    )
+                  : folders
+              }
               onFoldersChange={changeFolders}
               onMove={moveDocuments}
               working={treeWork ?? (isUploading ? 'Uploading…' : null)}
@@ -896,7 +948,10 @@ export default function Home() {
         {/* Main Chat Area */}
         <main className="flex-1 flex flex-col min-w-0">
           {/* Header */}
-          <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-4 flex items-center gap-4">
+          <header
+            className="bg-white border-b-4 border-slate-200 px-4 sm:px-6 py-4 flex items-center gap-4"
+            style={accent ? { borderBottomColor: accent } : undefined}
+          >
             <button
               onClick={() => setSidebarOpen(!sidebarOpen)}
               className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
@@ -904,11 +959,26 @@ export default function Home() {
             >
               <Menu className="w-5 h-5 text-slate-600" />
             </button>
-            <div className="flex-1">
-              <h1 className="text-xl font-semibold text-slate-800">MBA Copilot</h1>
+            {currentCourse && (
+              <button
+                onClick={closeBook}
+                disabled={isLoading}
+                className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors disabled:opacity-50"
+                title="Back to your library"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Library
+              </button>
+            )}
+            <div className="flex-1 min-w-0">
+              <h1 className="text-xl font-semibold text-slate-800 truncate">
+                {currentCourse ? currentCourse.title : 'MBA Copilot'}
+              </h1>
               <div className="flex items-center gap-3">
-                <p className="text-sm text-slate-500 hidden sm:block">
-                  Searching {searchScope}
+                <p className="text-sm text-slate-500 hidden sm:block truncate">
+                  {currentCourse
+                    ? `${currentCourse.instructor ?? 'Your class'} · Searching ${searchScope}`
+                    : 'Choose a book to open a class'}
                 </p>
                 {messages.length > 0 && (
                   <div className="hidden sm:flex items-center gap-2">
@@ -940,13 +1010,15 @@ export default function Home() {
                 )}
               </div>
             </div>
-            <button
-              onClick={handleNewChat}
-              className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
-              title="New Chat"
-            >
-              <MessageSquarePlus className="w-5 h-5 text-slate-600" />
-            </button>
+            {currentCourse && (
+              <button
+                onClick={handleNewChat}
+                className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
+                title="New Chat"
+              >
+                <MessageSquarePlus className="w-5 h-5 text-slate-600" />
+              </button>
+            )}
             <button
               onClick={() => setSettingsOpen(true)}
               className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
@@ -956,17 +1028,31 @@ export default function Home() {
             </button>
           </header>
 
+          {!currentCourse ? (
+            <div className="flex-1 overflow-y-auto bg-gradient-to-b from-amber-50/60 to-slate-50">
+              <Bookshelf
+                courses={courses}
+                loaded={documentsLoaded}
+                error={documentsError}
+                onOpen={openBook}
+              />
+            </div>
+          ) : (
+          <>
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div
+            className="flex-1 overflow-y-auto p-4 sm:p-6"
+            style={{ backgroundColor: currentCourse.color.tint }}
+          >
             {messages.length === 0 ? (
               <div className="max-w-2xl mx-auto text-center py-8 sm:py-12">
-                <Sparkles className="w-12 h-12 mx-auto mb-4 text-columbia-500" />
-                <h2 className="text-2xl font-semibold text-slate-800 mb-2">
-                  Welcome to MBA Copilot
+                <Sparkles className="w-12 h-12 mx-auto mb-4" style={{ color: accent }} />
+                <h2 className="font-serif text-2xl font-bold text-slate-800 mb-2">
+                  {currentCourse.title}
                 </h2>
                 <p className="text-slate-600 mb-8">
-                  Upload your course materials and ask questions. I&apos;ll help you understand
-                  concepts, summarize readings, and prepare for discussions.
+                  Ask anything about this class. I answer from its readings, slides and notes,
+                  and show you where each answer came from.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {suggestedQuestions.map((q, i) => (
@@ -993,6 +1079,7 @@ export default function Home() {
                           ? 'bg-columbia-600 text-white'
                           : 'bg-white border border-slate-200'
                       } rounded-2xl px-4 py-3 shadow-sm`}
+                      style={msg.role === 'user' ? { backgroundColor: accent } : undefined}
                     >
                       <div
                         className={`markdown-content ${
@@ -1091,13 +1178,16 @@ export default function Home() {
               <button
                 type="submit"
                 disabled={!input.trim() || isLoading || !documentsLoaded}
-                className="px-4 py-3 bg-columbia-600 text-white rounded-xl hover:bg-columbia-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                className="px-4 py-3 bg-columbia-600 text-white rounded-xl hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                style={accent ? { backgroundColor: accent } : undefined}
                 title={documentsLoaded ? 'Send message' : 'Waiting for your documents to load'}
               >
                 <Send className="w-5 h-5" />
               </button>
             </form>
           </div>
+          </>
+          )}
         </main>
         </div>
       </div>
