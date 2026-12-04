@@ -73,51 +73,61 @@ def test_odd_document_ids_are_refused() -> None:
     assert client.get("/documents/a%20b/text", headers=HEADERS).status_code == 400
 
 
-def test_review_picks_respect_each_kinds_limit() -> None:
-    """Review picks respect each kinds limit."""
-    sources = [{"id": f"s{i}", "kind": "slides"} for i in range(50)]
-    sources += [{"id": "syl", "kind": "syllabus"}, {"id": "x", "kind": "assignments"}]
-    picks = backend._review_picks(sources)
-    assert picks[0] == ("syllabus", "syl")
-    assert sum(kind == "slides" for kind, _ in picks) == backend.REVIEW_MAX_FILES["slides"]
-    assert all(kind != "assignments" for kind, _ in picks)
+def _fake_openai(reply: str, seen: dict[str, Any]) -> Any:
+    """A chat client that records the last prompt and answers ``reply``."""
+
+    def create(**kwargs: Any) -> Any:
+        seen["system"] = kwargs["messages"][0]["content"]
+        seen["prompt"] = kwargs["messages"][1]["content"]
+        seen["max_tokens"] = kwargs["max_tokens"]
+        seen.setdefault("systems", []).append(kwargs["messages"][0]["content"])
+        message = SimpleNamespace(content=reply)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
 
-def test_review_picks_refuse_a_bad_list() -> None:
-    """Review picks refuse a bad list."""
-    from fastapi import HTTPException
-
-    with pytest.raises(HTTPException):
-        backend._review_picks("not a list")
-
-
-def test_review_needs_a_single_class_folder() -> None:
-    """Review needs a single class folder."""
-    response = client.post(
-        "/review/generate", headers=HEADERS, json={"folder": "A/B", "sources": []}
-    )
-    assert response.status_code == 400
+def test_notes_are_taken_from_one_files_opening(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Notes are taken from one files opening."""
+    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({"s1": ["Pricing slide"]}))
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai("- Pricing notes", seen))
+    body = {"id": "s1", "kind": "slides"}
+    result = client.post("/review/notes", headers=HEADERS, json=body).json()
+    assert result == {"notes": "- Pricing notes"}
+    assert "Pricing slide" in seen["prompt"]
 
 
-def test_review_needs_readable_files(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Review needs readable files."""
+def test_notes_refuse_a_bad_request_or_empty_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Notes refuse a bad request or empty file."""
+    bad = {"id": "s1", "kind": "assignments"}
+    assert client.post("/review/notes", headers=HEADERS, json=bad).status_code == 400
     monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({}))
-    body = {"folder": "Marketing (A) SP2026", "sources": [{"id": "gone", "kind": "slides"}]}
-    assert client.post("/review/generate", headers=HEADERS, json=body).status_code == 422
+    gone = {"id": "gone", "kind": "slides"}
+    assert client.post("/review/notes", headers=HEADERS, json=gone).status_code == 422
+
+
+def test_compose_needs_a_single_class_folder() -> None:
+    """Compose needs a single class folder."""
+    notes = [{"kind": "slides", "title": "S1", "notes": "x"}]
+    body = {"folder": "A/B", "notes": notes}
+    assert client.post("/review/compose", headers=HEADERS, json=body).status_code == 400
+
+
+def test_compose_refuses_bad_or_empty_notes() -> None:
+    """Compose refuses bad or empty notes."""
+    folder = "Marketing (A) SP2026"
+    assert (
+        client.post("/review/compose", headers=HEADERS, json={"folder": folder}).status_code == 400
+    )
+    empty = {"folder": folder, "notes": [{"kind": "slides", "title": "S", "notes": "  "}]}
+    assert client.post("/review/compose", headers=HEADERS, json=empty).status_code == 422
 
 
 def test_review_is_written_saved_and_replaces_the_old_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """Review is written saved and replaces the old one."""
-    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({"s1": ["Pricing slide"]}))
     seen: dict[str, Any] = {}
-
-    def create(**kwargs: Any) -> Any:
-        seen["prompt"] = kwargs["messages"][1]["content"]
-        message = SimpleNamespace(content="## What this class was about\nPricing.")
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
-
-    fake_openai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    monkeypatch.setattr(backend, "get_openai", lambda: fake_openai)
+    monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai("# Review\n\nPricing.", seen))
     monkeypatch.setattr(backend, "_stored_versions", lambda path: [{"id": "old-review"}])
     stored: list[Any] = []
     deleted: list[str] = []
@@ -130,15 +140,33 @@ def test_review_is_written_saved_and_replaces_the_old_one(monkeypatch: pytest.Mo
     monkeypatch.setattr(backend, "delete_document", deleted.append)
 
     folder = "Marketing (A) SP2026"
-    body = {"folder": folder, "sources": [{"id": "s1", "kind": "slides"}]}
-    result = client.post("/review/generate", headers=HEADERS, json=body).json()
+    notes = [
+        {"kind": "syllabus", "title": "Syllabus", "notes": "Twelve sessions"},
+        {"kind": "slides", "title": "Session 1", "notes": "Pricing notes"},
+    ]
+    result = client.post(
+        "/review/compose", headers=HEADERS, json={"folder": folder, "notes": notes}
+    ).json()
 
-    assert "Pricing slide" in seen["prompt"]
+    assert "Pricing notes" in seen["prompt"]
+    assert len(seen["systems"]) == 4  # intro, frameworks, terms and quiz, written together
+    assert any("Test yourself" in system for system in seen["systems"])
+    assert "### Session 1\n\nPricing notes" in result["text"]
+    assert "## Session by session" in result["text"]
     assert result["filename"] == f"{folder}/Quick Review.md"
     assert result["replaced_ids"] == ["old-review"]
     assert deleted == ["old-review"]
     assert stored[0][1] == f"{folder}/Quick Review.md"
     assert "Pricing." in result["text"]
+
+
+def test_split_paragraphs_round_trips_and_respects_the_size() -> None:
+    """Split paragraphs round trips and respects the size."""
+    text = "\n\n".join(f"Paragraph {i} " + "word " * 40 for i in range(30))
+    pieces = backend._split_paragraphs(text, 300)
+    assert len(pieces) > 1
+    assert "\n\n".join(pieces) == text
+    assert backend._split_paragraphs("one", 300) == ["one"]
 
 
 class LimitedIndex:
@@ -181,3 +209,65 @@ def test_lists_a_small_library(monkeypatch: pytest.MonkeyPatch) -> None:
     """Lists a small library."""
     monkeypatch.setattr(backend, "get_pinecone_index", lambda: LimitedIndex([1, 3, 12]))
     assert {d["chunks"] for d in backend.list_documents()} == {1, 3, 12}
+
+
+def test_tidy_review_closes_a_diagram_that_lost_its_closing_fence() -> None:
+    """Tidy review closes a diagram that lost its closing fence."""
+    text = 'Intro\n```visual\n{"type":"flow"}\n\n### Next\nBody'
+    assert backend._tidy_review(text) == 'Intro\n```visual\n{"type":"flow"}\n```\n\n### Next\nBody'
+
+
+def test_tidy_review_leaves_a_good_diagram_alone() -> None:
+    """Tidy review leaves a good diagram alone."""
+    text = 'A\n```visual\n{"type":"flow"}\n```\nB'
+    assert backend._tidy_review(text) == text
+
+
+def test_tidy_review_closes_a_diagram_at_the_end() -> None:
+    """Tidy review closes a diagram at the end."""
+    assert backend._tidy_review('```visual\n{"a":1}').endswith("\n```")
+
+
+def test_tidy_review_cuts_a_heading_that_echoes_the_instructions() -> None:
+    """Tidy review cuts a heading that echoes the instructions."""
+    text = "## Test yourself: 10 questions mixing recall\n1. Q?\nAnswer: A.\n## Key terms:\n- x"
+    assert backend._tidy_review(text) == "## Test yourself\n1. Q?\nAnswer: A.\n## Key terms\n- x"
+
+
+def test_each_session_is_nudged_to_a_different_diagram(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each session is nudged to a different diagram."""
+    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({"s1": ["Slide"]}))
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai("notes", seen))
+    client.post("/review/notes", headers=HEADERS, json={"id": "s1", "kind": "slides", "variety": 0})
+    first = seen["prompt"]
+    client.post("/review/notes", headers=HEADERS, json={"id": "s1", "kind": "slides", "variety": 1})
+    assert "prefer compare" in first
+    assert "prefer table" in seen["prompt"]
+    client.post("/review/notes", headers=HEADERS, json={"id": "s1", "kind": "slides"})
+    assert "prefer" not in seen["prompt"]
+
+
+def test_a_diagram_shown_before_is_dropped_from_a_later_session() -> None:
+    """A diagram shown before is dropped from a later session."""
+    diagram = '```visual\n{"type":"flow","title":"Steps","steps":[]}\n```\n'
+    first = f"### One\n\n**Framework:**\n{diagram}Text one"
+    second = f"### Two\n\n**Framework:**\n{diagram}Text two"
+    kept, dropped = backend._drop_repeat_diagrams([first, second])
+    assert kept == first
+    assert dropped == "### Two\n\nText two"
+
+
+def test_untitled_and_unreadable_diagrams_are_always_kept() -> None:
+    """Untitled and unreadable diagrams are always kept."""
+    untitled = '```visual\n{"type":"flow"}\n```\n'
+    broken = "```visual\nnot json\n```\n"
+    sections = [untitled, untitled, broken, broken]
+    assert backend._drop_repeat_diagrams(sections) == sections
+
+
+def test_same_title_in_a_different_type_is_a_different_diagram() -> None:
+    """Same title in a different type is a different diagram."""
+    one = '```visual\n{"type":"flow","title":"Pricing"}\n```\n'
+    two = '```visual\n{"type":"compare","title":"Pricing"}\n```\n'
+    assert backend._drop_repeat_diagrams([one, two]) == [one, two]

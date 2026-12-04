@@ -66,3 +66,15 @@ test('sectionsOf sorts each section in natural order and keeps the review apart'
   assert.equal(sections.review?.filename, 'A/Quick Review.md');
   assert.equal(sections.readings.length, 1);
 });
+
+test('sectionsOf puts Review handouts after the numbered sessions', () => {
+  const sections = sectionsOf([
+    file('A/Review+1_CLV.pdf'),
+    file('A/Session+2_STP.pdf'),
+    file('A/Session+1_Intro.pdf'),
+  ]);
+  assert.deepEqual(
+    sections.slides.map((f) => displayName(f.filename)),
+    ['Session 1_Intro', 'Session 2_STP', 'Review 1_CLV'],
+  );
+});

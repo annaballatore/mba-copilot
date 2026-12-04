@@ -14,10 +14,12 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import { displayName, sectionsOf, type BookFile } from '@/lib/course-files';
+import { isValidElement, useMemo, useState, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import { displayName, isStudyAid, sectionsOf, type BookFile } from '@/lib/course-files';
 import type { Course } from '@/lib/courses';
+import { parseVisual } from '@/lib/visuals';
+import ReviewVisual from './ReviewVisual';
 import type { Document } from '../types';
 
 type Tab = 'slides' | 'review' | 'readings' | 'assignments' | 'syllabus';
@@ -69,6 +71,7 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
   const [review, setReview] = useState<{ fileId: string; text: string } | null>(null);
   const [reviewBusy, setReviewBusy] = useState<'reading' | 'writing' | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewProgress, setReviewProgress] = useState<string | null>(null);
   const { cover, spine, tint } = course.color;
 
   const openFile = async (file: BookFile) => {
@@ -101,20 +104,56 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
     }
   };
 
+  // Writes the review in two steps: notes on each file (a few at a time, so it shows
+  // progress and no single request runs long), then the review itself from those notes.
   const writeReview = async () => {
     if (reviewBusy) return;
     setReviewBusy('writing');
     setReviewError(null);
-    const sources = [
-      ...sections.syllabus.map((f) => ({ id: f.id, kind: 'syllabus' })),
-      ...sections.slides.map((f) => ({ id: f.id, kind: 'slides' })),
-      ...sections.readings.map((f) => ({ id: f.id, kind: 'readings' })),
+    setReviewProgress('Starting…');
+    // Review handouts repeat the sessions, so they feed the frameworks, terms and quiz but
+    // don't get a session of their own.
+    const sessions = sections.slides.filter((file) => !isStudyAid(file.filename));
+    const handouts = sections.slides.filter((file) => isStudyAid(file.filename));
+    const picks = [
+      ...sections.syllabus.slice(0, 2).map((file) => ({ file, kind: 'syllabus' })),
+      ...sessions.slice(0, 30).map((file) => ({ file, kind: 'slides' })),
+      ...[...handouts.slice(0, 6), ...sections.readings.slice(0, 12)].map((file) => ({ file, kind: 'readings' })),
     ];
+    const results: ({ kind: string; title: string; notes: string } | null)[] = picks.map(() => null);
+    let next = 0;
+    let finished = 0;
+    const worker = async () => {
+      while (next < picks.length) {
+        const index = next++;
+        const { file, kind } = picks[index];
+        for (let attempt = 0; attempt < 2 && results[index] === null; attempt++) {
+          try {
+            const res = await fetch('/api/backend/review/notes', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: file.id, kind, variety: index }),
+            });
+            if (!res.ok) throw new Error(await errorText(res));
+            const data = (await res.json()) as { notes: string };
+            results[index] = { kind, title: displayName(file.filename), notes: data.notes };
+          } catch {
+            // Tried twice: this file is left out of the review.
+          }
+        }
+        finished += 1;
+        setReviewProgress(`Reading your class files… ${finished} of ${picks.length}`);
+      }
+    };
     try {
-      const res = await fetch('/api/backend/review/generate', {
+      await Promise.all(Array.from({ length: 4 }, worker));
+      const notes = results.filter((r) => r !== null);
+      if (notes.length === 0) throw new Error('None of this class’s files could be read. Try again in a minute.');
+      setReviewProgress('Writing the review from your notes. This takes a minute or two…');
+      const res = await fetch('/api/backend/review/compose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder: course.folder, sources }),
+        body: JSON.stringify({ folder: course.folder, notes }),
       });
       if (!res.ok) throw new Error(await errorText(res));
       const data = (await res.json()) as {
@@ -134,6 +173,7 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
       setReviewError(err instanceof Error ? err.message : 'The review couldn’t be written.');
     } finally {
       setReviewBusy(null);
+      setReviewProgress(null);
     }
   };
 
@@ -212,7 +252,9 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
               busy={reviewBusy}
               error={reviewError}
               fileCount={counts.slides + counts.readings + counts.syllabus}
+              progress={reviewProgress}
               color={cover}
+              tint={tint}
               onWrite={() => void writeReview()}
             />
           ) : list.length === 0 ? (
@@ -300,11 +342,30 @@ interface ReviewPageProps {
   busy: 'reading' | 'writing' | null;
   error: string | null;
   fileCount: number;
+  progress: string | null;
   color: string;
+  tint: string;
   onWrite: () => void;
 }
 
-function ReviewPage({ hasReview, text, busy, error, fileCount, color, onWrite }: ReviewPageProps) {
+/** Renders a review's Markdown, drawing each ```visual block as a diagram. */
+function reviewComponents(color: string, tint: string): Components {
+  return {
+    pre: ({ children }) => {
+      const code: ReactNode = Array.isArray(children) ? children[0] : children;
+      if (isValidElement(code)) {
+        const props = code.props as { className?: string; children?: ReactNode };
+        if (props.className?.includes('language-visual')) {
+          const visual = parseVisual(String(props.children ?? ''));
+          return visual ? <ReviewVisual visual={visual} color={color} tint={tint} /> : null;
+        }
+      }
+      return <pre>{children}</pre>;
+    },
+  };
+}
+
+function ReviewPage({ hasReview, text, busy, error, fileCount, progress, color, tint, onWrite }: ReviewPageProps) {
   return (
     <div>
       {error && (
@@ -316,14 +377,13 @@ function ReviewPage({ hasReview, text, busy, error, fileCount, color, onWrite }:
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
           <Loader2 className="mx-auto h-8 w-8 animate-spin" style={{ color }} />
           <p className="mt-3 font-medium text-slate-800">Writing your quick review…</p>
-          <p className="mt-1 text-sm text-slate-500">
-            It reads the syllabus, slides and readings. This takes up to a minute. Keep this page open.
-          </p>
+          <p className="mt-1 text-sm text-slate-600" aria-live="polite">{progress}</p>
+          <p className="mt-1 text-xs text-slate-500">This takes a few minutes. Keep this page open.</p>
         </div>
       ) : text ? (
         <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
           <div className="markdown-content text-slate-700">
-            <ReactMarkdown>{text}</ReactMarkdown>
+            <ReactMarkdown components={reviewComponents(color, tint)}>{text}</ReactMarkdown>
           </div>
           <div className="mt-6 flex items-center justify-between gap-3 border-t border-slate-200 pt-4">
             <p className="text-xs text-slate-500">
@@ -349,11 +409,12 @@ function ReviewPage({ hasReview, text, busy, error, fileCount, color, onWrite }:
           <Sparkles className="mx-auto h-10 w-10" style={{ color }} />
           <h2 className="mt-3 font-serif text-xl font-bold text-slate-800">A one-page review of this class</h2>
           <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-            Big ideas, frameworks, key terms, the order topics were taught, and questions to test
-            yourself, written from this class’s syllabus, slides and readings.
+            A detailed, session-by-session walkthrough with diagrams: the big picture, each session
+            explained, key frameworks drawn out, a glossary, and questions to test yourself. Written from this
+            class’s syllabus, slides and readings.
           </p>
           <p className="mt-2 text-xs text-slate-500">
-            It uses a small amount of your AI credit, once. After that it’s saved.
+            It reads many files, so it takes a few minutes and uses some of your AI credit, once. After that it’s saved.
           </p>
           <button
             onClick={onWrite}

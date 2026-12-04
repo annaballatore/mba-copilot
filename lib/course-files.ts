@@ -50,6 +50,11 @@ export function classify(filename: string): FileKind {
   return 'readings';
 }
 
+/** Exam-review handouts: kept after the numbered sessions they follow. */
+export function isStudyAid(filename: string): boolean {
+  return /^review\b/i.test(displayName(filename));
+}
+
 export interface Sections {
   syllabus: BookFile[];
   slides: BookFile[];
@@ -69,11 +74,13 @@ export function sectionsOf(files: BookFile[]): Sections {
     review: null,
     other: [],
   };
-  const sorted = [...files].sort((a, b) =>
-    displayName(a.filename).localeCompare(displayName(b.filename), undefined, {
-      numeric: true,
-      sensitivity: 'base',
-    }),
+  const sorted = [...files].sort(
+    (a, b) =>
+      Number(isStudyAid(a.filename)) - Number(isStudyAid(b.filename)) ||
+      displayName(a.filename).localeCompare(displayName(b.filename), undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      }),
   );
   for (const file of sorted) {
     const kind = classify(file.filename);
