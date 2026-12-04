@@ -94,7 +94,7 @@ def test_notes_are_taken_from_one_files_opening(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai("- Pricing notes", seen))
     body = {"id": "s1", "kind": "slides"}
     result = client.post("/review/notes", headers=HEADERS, json=body).json()
-    assert result == {"notes": "- Pricing notes"}
+    assert result == {"notes": "- Pricing notes", "topic": ""}
     assert "Pricing slide" in seen["prompt"]
 
 
@@ -271,3 +271,19 @@ def test_same_title_in_a_different_type_is_a_different_diagram() -> None:
     one = '```visual\n{"type":"flow","title":"Pricing"}\n```\n'
     two = '```visual\n{"type":"compare","title":"Pricing"}\n```\n'
     assert backend._drop_repeat_diagrams([one, two]) == [one, two]
+
+
+def test_a_slides_topic_line_is_split_off_for_the_heading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slides topic line is split off for the heading."""
+    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({"s1": ["Slide"]}))
+    reply = "Topic: Customer lifetime value\n**Takeaway:** CLV."
+    monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai(reply, {}))
+    result = client.post(
+        "/review/notes", headers=HEADERS, json={"id": "s1", "kind": "slides"}
+    ).json()
+    assert result == {"notes": "**Takeaway:** CLV.", "topic": "Customer lifetime value"}
+    # Other kinds of file are left exactly as written.
+    other = client.post(
+        "/review/notes", headers=HEADERS, json={"id": "s1", "kind": "readings"}
+    ).json()
+    assert other["notes"].startswith("Topic:") and other["topic"] == ""

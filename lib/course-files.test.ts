@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classify, displayName, sectionsOf, type BookFile } from './course-files.ts';
+import {
+  classify,
+  displayName,
+  needsTopic,
+  sectionsOf,
+  sessionKey,
+  uniqueSessions,
+  type BookFile,
+} from './course-files.ts';
 
 const file = (filename: string, id = filename): BookFile => ({
   id,
@@ -77,4 +85,85 @@ test('sectionsOf puts Review handouts after the numbered sessions', () => {
     sections.slides.map((f) => displayName(f.filename)),
     ['Session 1_Intro', 'Session 2_STP', 'Review 1_CLV'],
   );
+});
+
+test('classify knows other professors\' naming: om_session_N, Lec NN, NN-2026S', () => {
+  assert.equal(classify('A/om_session_3_queuing.pdf'), 'slides');
+  assert.equal(classify('A/Lec+03+RV+Multiples.pdf'), 'slides');
+  assert.equal(classify('A/Lec10Buckeye_dw.pdf'), 'slides');
+  assert.equal(classify('A/01-2026S_annotated.pdf'), 'slides');
+  assert.equal(classify('A/Course_at_a_Glance.pdf'), 'syllabus');
+  assert.equal(classify('A/assignment-1-questions.pdf'), 'assignments');
+});
+
+test('sessionKey ignores the copies of a session', () => {
+  assert.equal(sessionKey('A/01-2026S_annotated.pdf'), sessionKey('A/01-2026S.pdf'));
+  assert.equal(sessionKey('A/Lec+03+RV+Multiples_before_class.pdf'), sessionKey('A/Lec+03+RV+Multiples.pdf'));
+  assert.equal(sessionKey('A/om_session_1_intro_afterclass.pdf'), sessionKey('A/om_session_1_intro.pdf'));
+  assert.notEqual(sessionKey('A/Lec+03.pdf'), sessionKey('A/Lec+04.pdf'));
+});
+
+test('uniqueSessions keeps the original of each session, in order', () => {
+  const names = ['01-2026S_annotated.pdf', '01-2026S.pdf', '02-2026S.pdf', '02-2026S_annotated.pdf'];
+  const kept = uniqueSessions(names.map((n) => ({ filename: `A/${n}` })));
+  assert.deepEqual(
+    kept.map((f) => f.filename),
+    ['A/01-2026S.pdf', 'A/02-2026S.pdf'],
+  );
+});
+
+test('needsTopic is true only for names with no topic in them', () => {
+  assert.equal(needsTopic('01-2026S'), true);
+  assert.equal(needsTopic('Lec 12'), true);
+  assert.equal(needsTopic('om session 3'), true);
+  assert.equal(needsTopic('Session 1_Intro & CLV'), false);
+  assert.equal(needsTopic('Lec 03 RV Multiples'), false);
+});
+
+test('classify knows S1 - Case, TLV3 Topic, Week Three and dated class files', () => {
+  assert.equal(classify('A/S10+-+Disney+-+Forti+2026.pdf'), 'slides');
+  assert.equal(classify('A/TLV3+Public+Speaking.pdf'), 'slides');
+  assert.equal(classify('A/Week+Three++The+Needs+Assessment-3.pdf'), 'slides');
+  assert.equal(classify('A/9%3A8+F26+8579+Conflict+Management+.pdf'), 'slides');
+});
+
+test('a homework file is not mistaken for a session', () => {
+  assert.equal(classify('A/Hwk4_solution.pdf'), 'assignments');
+  assert.equal(classify('A/PS3+Solutions.pdf'), 'assignments');
+});
+
+test('classify knows "1 - Intro", "UXAI 2-2" and "Zuckerman 1. Topic"', () => {
+  assert.equal(classify('A/10+-+Growth+%26+Scaling.pdf'), 'slides');
+  assert.equal(classify('A/1+-+Intro+to+Entrepreneurship.pdf'), 'slides');
+  assert.equal(classify('A/UXAI+2-2.pdf'), 'slides');
+  assert.equal(classify('A/Zuckerman+1.+Product+Discovery.pdf'), 'slides');
+});
+
+test('numbers that are not sessions stay readings', () => {
+  assert.equal(classify('A/50+Questions+for+Co-Founders+-+First+Round.pdf'), 'readings');
+  assert.equal(classify('A/02.2+Blum%2C+M.+E.+Self-defined+leadership.pdf'), 'readings');
+  assert.equal(classify('A/Exhibit+3.+Cash+flows.pdf'), 'readings');
+});
+
+test('a startup pitch deck is a reading, not class slides', () => {
+  assert.equal(classify('A/Airbnb+Pitch+Deck.pdf'), 'readings');
+  assert.equal(classify('A/Session+3+Deck.pdf'), 'slides');
+});
+
+test('weekly reading files numbered by year are readings, not sessions', () => {
+  assert.equal(classify('A/1_2016-07+Stripping+treasuries.pdf'), 'readings');
+  assert.equal(classify('A/02+2026+The+Altman+-+Spread+Thin.pdf'), 'readings');
+  assert.equal(classify('A/01-2026S.pdf'), 'slides');
+  assert.equal(classify('A/01-2026S_annotated.pdf'), 'slides');
+});
+
+test('templates, exercises and culture decks are not slides', () => {
+  assert.equal(classify('A/Pyramid+Template.pptx'), 'assignments');
+  assert.equal(classify('A/Ecosystem+Exercise+-+Examples.pdf'), 'assignments');
+  assert.equal(classify('A/Netflix+Culture+Deck.pdf'), 'readings');
+});
+
+test('"3. Title" is not treated as a session, but "3 - Title" is', () => {
+  assert.equal(classify('A/3.+GM.pdf'), 'readings');
+  assert.equal(classify('A/3+-+Your+Customers.pdf'), 'slides');
 });

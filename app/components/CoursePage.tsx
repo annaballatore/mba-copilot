@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { isValidElement, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import { displayName, isStudyAid, sectionsOf, type BookFile } from '@/lib/course-files';
+import { displayName, isStudyAid, needsTopic, sectionsOf, uniqueSessions, type BookFile } from '@/lib/course-files';
 import type { Course } from '@/lib/courses';
 import { parseVisual } from '@/lib/visuals';
 import ReviewVisual from './ReviewVisual';
@@ -113,7 +113,7 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
     setReviewProgress('Starting…');
     // Review handouts repeat the sessions, so they feed the frameworks, terms and quiz but
     // don't get a session of their own.
-    const sessions = sections.slides.filter((file) => !isStudyAid(file.filename));
+    const sessions = uniqueSessions(sections.slides.filter((file) => !isStudyAid(file.filename)));
     const handouts = sections.slides.filter((file) => isStudyAid(file.filename));
     const picks = [
       ...sections.syllabus.slice(0, 2).map((file) => ({ file, kind: 'syllabus' })),
@@ -135,8 +135,11 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
               body: JSON.stringify({ id: file.id, kind, variety: index }),
             });
             if (!res.ok) throw new Error(await errorText(res));
-            const data = (await res.json()) as { notes: string };
-            results[index] = { kind, title: displayName(file.filename), notes: data.notes };
+            const data = (await res.json()) as { notes: string; topic?: string };
+            const name = displayName(file.filename);
+            // A file named only "01-2026S" gets the topic the AI found in its heading.
+            const title = data.topic && needsTopic(name) ? `${name}: ${data.topic}` : name;
+            results[index] = { kind, title, notes: data.notes };
           } catch {
             // Tried twice: this file is left out of the review.
           }

@@ -1615,8 +1615,9 @@ _REVIEW_RULES = (
 SESSION_PROMPT = (
     _REVIEW_RULES
     + "\n\nYou are given the text of ONE session's slides. Write that session's section of"
-    " the class book in 150-250 words, in exactly this shape and no heading (it is added"
-    " for you):\n"
+    " the class book in 150-250 words. First write one line, 'Topic: ' then the session's"
+    " topic in 3-8 words (that line is removed and used in the heading). Then write exactly"
+    " this shape, with no heading:\n"
     "**Takeaway:** one sentence with the single most important idea.\n"
     "Then 3-6 bullets, one line each: the key concepts and what each means.\n"
     "Then, if a framework, process, comparison, equation or set of numbers is clearer"
@@ -1830,7 +1831,11 @@ async def review_notes(request: dict[str, Any]) -> dict[str, str]:
     except Exception as e:
         logger.exception("Error taking notes on %s", document_id)
         raise HTTPException(status_code=500, detail="Couldn't take notes on that file.") from e
-    return {"notes": notes}
+    topic = ""
+    first, _, rest = notes.partition("\n")
+    if kind == "slides" and first.strip().lower().startswith("topic:"):
+        topic, notes = first.split(":", 1)[1].strip()[:100], rest.strip()
+    return {"notes": notes, "topic": topic}
 
 
 def _review_notes(notes: object) -> list[tuple[str, str, str]]:

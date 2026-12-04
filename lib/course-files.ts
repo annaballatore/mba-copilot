@@ -32,11 +32,25 @@ export function displayName(filename: string): string {
 }
 
 const NOISE = /seating\s?chart|roster|class\s?list|zoom\s?link/i;
-const SYLLABUS = /syllabus/i;
-const SLIDES =
-  /\bslides?\b|\bdeck\b|lecture|presentation|\bppt|^(session|class|week|module|unit|day|chapter|topic|review)[\s_-]*\d/i;
+const SYLLABUS = /syllabus|course[\s_]*at[\s_]*a[\s_]*glance/i;
+const SLIDES = new RegExp(
+  [
+    '\\bslides?\\b|\\bdeck\\b|lecture|presentation|\\bppt',
+    // "Session 3", "om_session_3", "Lec 03", "Week 2", "Week Three", "Class 4"...
+    '(^|[\\s_-])(session|class|week|module|unit|day|chapter|topic|lec|review)[\\s_-]*(\\d{1,2}(?!\\d)|one\\b|two\\b|three|four|five|six|seven|eight|nine|ten\\b|eleven|twelve)',
+    // "01-2026S", "S1 - Case", "TLV3 Public Speaking", "9:8 F26 Conflict Management"
+    '^\\d{1,2}[-_\\s]20\\d\\d[a-z]?([\\s_-]?annotated)?$',
+    '^(?!hwk?\\d|ps\\d|pset|assignment|ex\\d|q\\d)[a-z]{1,4}(?:[1-9]|1\\d)[\\s_+.-]',
+    '^\\d{1,2}:\\d{1,2}\\b',
+    // "1 - Intro", "2. Interviews", "Zuckerman 1. Product Discovery", "UXAI 3-1"
+    '^\\d{1,2}\\s*-\\s+[a-z]',
+    '^(?!case|exhibit|figure|table|appendix|chapter)[a-z]+[\\s_+]\\d{1,2}\\.\\s',
+    '^(?!hwk?|ps|pset|assignment|ex|q|case|exhibit|figure|table|appendix)[a-z]{2,6}[\\s_-]\\d{1,2}(?:[-_]\\d{1,2})?$',
+  ].join('|'),
+  'i',
+);
 const ASSIGNMENTS =
-  /assignment|homework|\bhw\s?\d|problem\s?set|\bpset|\bexam\b|\bquiz|practice|worksheet|\bmemo\b|midterm|\bfinal\b|submission|rubric|instructions|template|\bsurvey\b|case\s?write/i;
+  /assignment|homework|\bhwk?[\s_-]?\d|\bps[\s_-]?\d|problem\s?set|\bpset|\bexam\b|\bquiz|practice|worksheet|\bmemo\b|midterm|\bfinal\b|submission|rubric|instructions|template|\bsurvey\b|case\s?write/i;
 
 /** Which section of the book a file belongs in. */
 export function classify(filename: string): FileKind {
@@ -45,6 +59,10 @@ export function classify(filename: string): FileKind {
   const name = displayName(filename);
   if (NOISE.test(name)) return 'other';
   if (SYLLABUS.test(name)) return 'syllabus';
+  // A startup's pitch or culture deck is case material, not one of the class's own slides.
+  if (/(pitch|culture)[\s_-]*deck/i.test(name)) return 'readings';
+  // Templates, exercises and poll questions are things to fill in, not slides.
+  if (/template|exercise|activity|poll[\s_-]*everywhere|worksheet/i.test(name)) return 'assignments';
   if (/\.pptx?$/i.test(base) || SLIDES.test(name)) return 'slides';
   if (ASSIGNMENTS.test(name)) return 'assignments';
   return 'readings';
@@ -88,4 +106,40 @@ export function sectionsOf(files: BookFile[]): Sections {
     else sections[kind].push(file);
   }
   return sections;
+}
+
+/**
+ * What a session's name is once the copies of it are ignored: "01-2026S_annotated" and
+ * "Lec 03 RV Multiples_before_class" are the same session as "01-2026S" and "Lec 03 RV
+ * Multiples".
+ */
+export function sessionKey(filename: string): string {
+  let name = displayName(filename).toLowerCase();
+  const copy = /[\s_-]*(annotated|before[\s_-]?class|after[\s_-]?class|afterclass|class|handout|updated|v\d+)$/;
+  while (copy.test(name)) name = name.replace(copy, '');
+  return name.replace(/[\s_-]+/g, ' ').trim();
+}
+
+/** One file per session: the shortest name of each group of copies (the original), in order. */
+export function uniqueSessions<T extends { filename: string }>(files: T[]): T[] {
+  const best = new Map<string, T>();
+  for (const file of files) {
+    const key = sessionKey(file.filename);
+    const current = best.get(key);
+    if (!current || displayName(file.filename).length < displayName(current.filename).length) {
+      best.set(key, file);
+    }
+  }
+  return files.filter((file) => best.get(sessionKey(file.filename)) === file);
+}
+
+/**
+ * True when a session's name says nothing about its topic ("01-2026S", "Lec 12", "OM session
+ * 3"), so a topic should be added to its heading.
+ */
+export function needsTopic(name: string): boolean {
+  const rest = name
+    .replace(/\b(om|session|lecture|lec|class|week|day|annotated|s2026|2026s?|chapter|topic)\b/gi, '')
+    .replace(/[\d_\s-]+/g, '');
+  return rest.length < 6;
 }
