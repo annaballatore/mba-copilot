@@ -19,6 +19,7 @@ import { useDropzone, type DropEvent } from 'react-dropzone';
 import ReactMarkdown from 'react-markdown';
 import Bookshelf from './components/Bookshelf';
 import CanvasSync from './components/CanvasSync';
+import CoursePage from './components/CoursePage';
 import DocumentTree from './components/DocumentTree';
 import PasswordGate from './components/PasswordGate';
 import SetupDiagnostics from './components/SetupDiagnostics';
@@ -158,10 +159,13 @@ export default function Home() {
   // The open book's folder, or null on the shelf. Each book keeps its own conversation.
   const [openFolder, setOpenFolder] = useState<string | null>(null);
   const chatsRef = useRef<Map<string, Message[]>>(new Map());
+  // An open book shows its contents; Ask Copilot opens its chat.
+  const [chatOpen, setChatOpen] = useState(false);
 
   const courses = useMemo(() => buildCourses(documents), [documents]);
   const currentCourse = openFolder ? (courses.find((c) => c.folder === openFolder) ?? null) : null;
   const accent = currentCourse?.color.cover;
+  const bookMode = currentCourse !== null && !chatOpen;
 
   const tokenStats = useMemo(() => {
     // Token counting with model context limits
@@ -699,6 +703,7 @@ export default function Home() {
     setError(null);
     setExpandedSources(new Set());
     setSelectedDocIds(course.documentIds);
+    setChatOpen(false);
     setOpenFolder(course.folder);
   };
 
@@ -711,6 +716,7 @@ export default function Home() {
     setSelectedDocIds(
       restoreSelection(documents.map((d) => d.id), readStoredList(DESELECTED_KEY)),
     );
+    setChatOpen(false);
     setOpenFolder(null);
   };
 
@@ -793,6 +799,7 @@ export default function Home() {
         />
 
         {/* Sidebar */}
+        {!bookMode && (
         <aside
           className="bg-white border-r border-slate-200 flex flex-col overflow-hidden flex-shrink-0 relative"
           style={{
@@ -944,10 +951,12 @@ export default function Home() {
             </div>
           )}
         </aside>
+        )}
 
         {/* Main Chat Area */}
         <main className="flex-1 flex flex-col min-w-0">
           {/* Header */}
+          {!bookMode && (
           <header
             className="bg-white border-b-4 border-slate-200 px-4 sm:px-6 py-4 flex items-center gap-4"
             style={accent ? { borderBottomColor: accent } : undefined}
@@ -961,13 +970,13 @@ export default function Home() {
             </button>
             {currentCourse && (
               <button
-                onClick={closeBook}
+                onClick={() => setChatOpen(false)}
                 disabled={isLoading}
                 className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors disabled:opacity-50"
-                title="Back to your library"
+                title="Back to this class's book"
               >
                 <ArrowLeft className="w-4 h-4" />
-                Library
+                Book
               </button>
             )}
             <div className="flex-1 min-w-0">
@@ -1027,8 +1036,18 @@ export default function Home() {
               <Settings className="w-5 h-5 text-slate-600" />
             </button>
           </header>
+          )}
 
-          {!currentCourse ? (
+          {bookMode && currentCourse ? (
+            <CoursePage
+              key={currentCourse.folder}
+              course={currentCourse}
+              files={documents.filter((d) => currentCourse.documentIds.includes(d.id))}
+              onBack={closeBook}
+              onAsk={() => setChatOpen(true)}
+              onReviewSaved={handleDocumentSynced}
+            />
+          ) : !currentCourse ? (
             <div className="flex-1 overflow-y-auto bg-gradient-to-b from-amber-50/60 to-slate-50">
               <Bookshelf
                 courses={courses}

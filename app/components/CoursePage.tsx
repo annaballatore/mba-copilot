@@ -1,0 +1,370 @@
+'use client';
+
+import {
+  ArrowLeft,
+  ClipboardList,
+  FileText,
+  GraduationCap,
+  Loader2,
+  MessageCircle,
+  Presentation,
+  RefreshCw,
+  ScrollText,
+  Sparkles,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import { displayName, sectionsOf, type BookFile } from '@/lib/course-files';
+import type { Course } from '@/lib/courses';
+import type { Document } from '../types';
+
+type Tab = 'slides' | 'review' | 'readings' | 'assignments' | 'syllabus';
+
+interface CoursePageProps {
+  course: Course;
+  files: BookFile[];
+  onBack: () => void;
+  onAsk: () => void;
+  /** A new review was saved: add it to the document list (and drop the one it replaced). */
+  onReviewSaved: (doc: Document, replacedIds: string[]) => void;
+}
+
+interface Reading {
+  file: BookFile;
+  state: 'loading' | 'ready' | 'error';
+  chunks: string[];
+}
+
+const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
+  { id: 'slides', label: 'Slides & sessions', icon: Presentation },
+  { id: 'review', label: 'Quick review', icon: GraduationCap },
+  { id: 'readings', label: 'Readings & cases', icon: ScrollText },
+  { id: 'assignments', label: 'Assignments', icon: ClipboardList },
+  { id: 'syllabus', label: 'Syllabus', icon: FileText },
+];
+
+async function errorText(res: Response): Promise<string> {
+  const data: unknown = await res.json().catch(() => ({}));
+  const record = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+  const text = record.detail ?? record.error;
+  return typeof text === 'string' && text ? text : 'Something went wrong. Try again.';
+}
+
+export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved }: CoursePageProps) {
+  const sections = useMemo(() => sectionsOf(files), [files]);
+  const counts: Record<Tab, number> = {
+    slides: sections.slides.length,
+    review: sections.review ? 1 : 0,
+    readings: sections.readings.length,
+    assignments: sections.assignments.length,
+    syllabus: sections.syllabus.length,
+  };
+  // Opens on the slides; a class with none opens on its first section that has files.
+  const firstTab = (['slides', 'readings', 'syllabus', 'assignments'] as Tab[]).find((t) => counts[t] > 0);
+  const [chosenTab, setTab] = useState<Tab | null>(null);
+  const tab = chosenTab ?? firstTab ?? 'slides';
+  const [reading, setReading] = useState<Reading | null>(null);
+  const [review, setReview] = useState<{ fileId: string; text: string } | null>(null);
+  const [reviewBusy, setReviewBusy] = useState<'reading' | 'writing' | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const { cover, spine, tint } = course.color;
+
+  const openFile = async (file: BookFile) => {
+    setReading({ file, state: 'loading', chunks: [] });
+    try {
+      const res = await fetch(`/api/backend/documents/${encodeURIComponent(file.id)}/text`);
+      if (!res.ok) throw new Error(await errorText(res));
+      const data = (await res.json()) as { chunks: string[] };
+      setReading({ file, state: 'ready', chunks: data.chunks });
+    } catch {
+      setReading({ file, state: 'error', chunks: [] });
+    }
+  };
+
+  const choose = async (next: Tab) => {
+    setTab(next);
+    const saved = sections.review;
+    if (next !== 'review' || !saved || review?.fileId === saved.id || reviewBusy) return;
+    setReviewBusy('reading');
+    setReviewError(null);
+    try {
+      const res = await fetch(`/api/backend/documents/${encodeURIComponent(saved.id)}/text`);
+      if (!res.ok) throw new Error(await errorText(res));
+      const data = (await res.json()) as { chunks: string[] };
+      setReview({ fileId: saved.id, text: data.chunks.join('\n\n') });
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'Couldn’t open the review.');
+    } finally {
+      setReviewBusy(null);
+    }
+  };
+
+  const writeReview = async () => {
+    if (reviewBusy) return;
+    setReviewBusy('writing');
+    setReviewError(null);
+    const sources = [
+      ...sections.syllabus.map((f) => ({ id: f.id, kind: 'syllabus' })),
+      ...sections.slides.map((f) => ({ id: f.id, kind: 'slides' })),
+      ...sections.readings.map((f) => ({ id: f.id, kind: 'readings' })),
+    ];
+    try {
+      const res = await fetch('/api/backend/review/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder: course.folder, sources }),
+      });
+      if (!res.ok) throw new Error(await errorText(res));
+      const data = (await res.json()) as {
+        document_id: string;
+        filename: string;
+        chunks: number;
+        uploaded_at: string;
+        text: string;
+        replaced_ids: string[];
+      };
+      setReview({ fileId: data.document_id, text: data.text });
+      onReviewSaved(
+        { id: data.document_id, filename: data.filename, chunks: data.chunks, uploaded_at: data.uploaded_at },
+        data.replaced_ids,
+      );
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'The review couldn’t be written.');
+    } finally {
+      setReviewBusy(null);
+    }
+  };
+
+  const list = tab === 'review' ? [] : sections[tab];
+  const emptyText: Record<Exclude<Tab, 'review'>, string> = {
+    slides: 'No slides or session files found for this class.',
+    readings: 'No readings or cases found for this class.',
+    assignments: 'No assignments found for this class.',
+    syllabus: 'No syllabus found for this class.',
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" style={{ backgroundColor: tint }}>
+      {/* Cover */}
+      <header
+        className="px-4 pb-0 pt-4 text-white sm:px-8"
+        style={{ backgroundColor: cover, backgroundImage: 'linear-gradient(135deg, rgba(255,255,255,0.15), rgba(0,0,0,0.15))' }}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-white/90 hover:bg-white/15"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Library
+          </button>
+          <button
+            onClick={onAsk}
+            className="flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-semibold shadow-sm transition-transform hover:-translate-y-0.5"
+            style={{ color: spine }}
+          >
+            <MessageCircle className="h-4 w-4" />
+            Ask Copilot
+          </button>
+        </div>
+        <div className="mt-3 max-w-3xl pb-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-white/80">
+            {course.instructor ?? 'Class'}
+            {course.term ? ` · ${course.term}` : ''}
+          </p>
+          <h1 className="mt-1 font-serif text-2xl font-bold leading-tight sm:text-3xl">{course.title}</h1>
+        </div>
+        <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="Sections of this book">
+          {TABS.map(({ id, label, icon: Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                onClick={() => void choose(id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex shrink-0 items-center gap-2 rounded-t-lg px-4 py-2.5 text-sm font-medium transition-colors ${
+                  active ? 'bg-white text-slate-800' : 'text-white/85 hover:bg-white/15'
+                }`}
+                style={active ? { color: spine } : undefined}
+              >
+                <Icon className="h-4 w-4" />
+                {label}
+                {id !== 'review' && (
+                  <span className={`rounded-full px-1.5 text-xs ${active ? 'bg-slate-100' : 'bg-white/20'}`}>
+                    {counts[id]}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      {/* Page */}
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-4xl px-4 py-6 sm:px-8">
+          {tab === 'review' ? (
+            <ReviewPage
+              hasReview={!!sections.review}
+              text={review?.text ?? null}
+              busy={reviewBusy}
+              error={reviewError}
+              fileCount={counts.slides + counts.readings + counts.syllabus}
+              color={cover}
+              onWrite={() => void writeReview()}
+            />
+          ) : list.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-300 bg-white/70 p-6 text-center text-slate-500">
+              {emptyText[tab]}
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {list.map((file, i) => (
+                <li key={file.id}>
+                  <button
+                    onClick={() => void openFile(file)}
+                    className="flex w-full items-center gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md"
+                    style={{ borderLeft: `6px solid ${cover}` }}
+                  >
+                    <span
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-bold text-white"
+                      style={{ backgroundColor: cover }}
+                    >
+                      {i + 1}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-slate-800">{displayName(file.filename)}</span>
+                      <span className="text-xs text-slate-500">
+                        {file.chunks} {file.chunks === 1 ? 'passage' : 'passages'}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      {/* Reader */}
+      {reading && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-black/30" onClick={() => setReading(null)}>
+          <aside
+            className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+            aria-label={displayName(reading.file.filename)}
+          >
+            <div className="flex items-start justify-between gap-3 border-b-4 p-4" style={{ borderColor: cover }}>
+              <div className="min-w-0">
+                <h2 className="font-serif text-lg font-bold text-slate-800">{displayName(reading.file.filename)}</h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  The text your copilot saved from this file, in passages. The original layout and images
+                  aren’t kept.
+                </p>
+              </div>
+              <button onClick={() => setReading(null)} className="rounded p-1 hover:bg-slate-100" aria-label="Close">
+                <X className="h-5 w-5 text-slate-500" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              {reading.state === 'loading' && (
+                <p className="flex items-center gap-2 text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Opening…
+                </p>
+              )}
+              {reading.state === 'error' && (
+                <p className="text-red-700">Couldn’t open this file. Close it and try again.</p>
+              )}
+              {reading.state === 'ready' &&
+                reading.chunks.map((chunk, i) => (
+                  <section key={i} className="mb-5">
+                    <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                      Passage {i + 1} of {reading.chunks.length}
+                    </p>
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{chunk}</p>
+                  </section>
+                ))}
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ReviewPageProps {
+  hasReview: boolean;
+  text: string | null;
+  busy: 'reading' | 'writing' | null;
+  error: string | null;
+  fileCount: number;
+  color: string;
+  onWrite: () => void;
+}
+
+function ReviewPage({ hasReview, text, busy, error, fileCount, color, onWrite }: ReviewPageProps) {
+  return (
+    <div>
+      {error && (
+        <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {error}
+        </p>
+      )}
+      {busy === 'writing' ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+          <Loader2 className="mx-auto h-8 w-8 animate-spin" style={{ color }} />
+          <p className="mt-3 font-medium text-slate-800">Writing your quick review…</p>
+          <p className="mt-1 text-sm text-slate-500">
+            It reads the syllabus, slides and readings. This takes up to a minute. Keep this page open.
+          </p>
+        </div>
+      ) : text ? (
+        <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+          <div className="markdown-content text-slate-700">
+            <ReactMarkdown>{text}</ReactMarkdown>
+          </div>
+          <div className="mt-6 flex items-center justify-between gap-3 border-t border-slate-200 pt-4">
+            <p className="text-xs text-slate-500">
+              Written by AI from your class files. It’s saved with the class, so chat can use it too.
+            </p>
+            <button
+              onClick={onWrite}
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Rewrite
+            </button>
+          </div>
+        </article>
+      ) : busy === 'reading' ? (
+        <p className="flex items-center gap-2 text-slate-500">
+          <Loader2 className="h-4 w-4 animate-spin" /> Opening your review…
+        </p>
+      ) : hasReview ? (
+        <p className="text-slate-500">Couldn’t open the saved review. Pick another tab, then come back.</p>
+      ) : (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white/70 p-8 text-center">
+          <Sparkles className="mx-auto h-10 w-10" style={{ color }} />
+          <h2 className="mt-3 font-serif text-xl font-bold text-slate-800">A one-page review of this class</h2>
+          <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
+            Big ideas, frameworks, key terms, the order topics were taught, and questions to test
+            yourself, written from this class’s syllabus, slides and readings.
+          </p>
+          <p className="mt-2 text-xs text-slate-500">
+            It uses a small amount of your AI credit, once. After that it’s saved.
+          </p>
+          <button
+            onClick={onWrite}
+            disabled={fileCount === 0}
+            className="mt-5 rounded-lg px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50"
+            style={{ backgroundColor: color }}
+          >
+            Write the quick review
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
