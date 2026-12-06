@@ -1,6 +1,6 @@
 'use client';
 
-import { BookOpen, FolderCog, Loader2, Search, Settings, X } from 'lucide-react';
+import { BookOpen, FolderCog, Loader2, MessageCircle, Search, Settings, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { courseFolderOf, buildShelves, type Course } from '@/lib/courses';
 import { displayName } from '@/lib/course-files';
@@ -18,6 +18,7 @@ interface LibraryProps {
   onOpen: (course: Course, fileId?: string) => void;
   onManage: () => void;
   onSettings: () => void;
+  onAskAll: () => void;
 }
 
 interface PassageHit {
@@ -82,6 +83,7 @@ export default function Library({
   onOpen,
   onManage,
   onSettings,
+  onAskAll,
 }: LibraryProps) {
   const shelves = useMemo(() => buildShelves(courses), [courses]);
   const byFolder = useMemo(() => new Map(courses.map((c) => [c.folder, c])), [courses]);
@@ -148,7 +150,15 @@ export default function Library({
             Your classes. Your notes. Knowledge you can come back to.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={onAskAll}
+            disabled={courses.length === 0}
+            className="flex items-center gap-2 rounded-xl bg-stone-800 px-4 py-2.5 text-sm font-medium text-white shadow-sm hover:bg-stone-700 disabled:opacity-50"
+          >
+            <MessageCircle className="h-4 w-4" aria-hidden />
+            Ask all your classes
+          </button>
           <button
             onClick={onManage}
             className="flex items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 shadow-sm hover:bg-stone-50"

@@ -25,7 +25,8 @@
     "keys": "node scripts/keys.mjs",
     "doctor": "node scripts/doctor.mjs",
     "clean": "node scripts/clean.mjs",
-    "nuke": "node scripts/clean.mjs --all"
+    "nuke": "node scripts/clean.mjs --all",
+    "backup:text": "uv run --env-file .env python scripts/backup_text.py"
   },
   "dependencies": {
     "@vercel/blob": "^2.9.0",

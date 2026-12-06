@@ -2,7 +2,6 @@
 
 import {
   ArrowLeft,
-  ClipboardList,
   FileText,
   FolderCog,
   GraduationCap,
@@ -16,12 +15,12 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { displayName, isStudyAid, needsTopic, sectionsOf, uniqueSessions, type BookFile } from '@/lib/course-files';
+import { displayName, isStudyAid, needsTopic, sectionsOf, sessionsOf, type BookFile } from '@/lib/course-files';
 import type { Course } from '@/lib/courses';
 import ReviewDocument from './ReviewDocument';
 import type { Document } from '../types';
 
-type Tab = 'slides' | 'review' | 'readings' | 'assignments' | 'syllabus';
+type Tab = 'slides' | 'review' | 'readings' | 'syllabus';
 
 interface CoursePageProps {
   course: Course;
@@ -48,7 +47,6 @@ const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
   { id: 'slides', label: 'Slides & sessions', icon: Presentation },
   { id: 'review', label: 'Quick review', icon: GraduationCap },
   { id: 'readings', label: 'Readings & cases', icon: ScrollText },
-  { id: 'assignments', label: 'Assignments', icon: ClipboardList },
   { id: 'syllabus', label: 'Syllabus', icon: FileText },
 ];
 
@@ -74,11 +72,10 @@ export default function CoursePage({
     slides: sections.slides.length,
     review: sections.review ? 1 : 0,
     readings: sections.readings.length,
-    assignments: sections.assignments.length,
     syllabus: sections.syllabus.length,
   };
   // Opens on the slides; a class with none opens on its first section that has files.
-  const firstTab = (['slides', 'readings', 'syllabus', 'assignments'] as Tab[]).find((t) => counts[t] > 0);
+  const firstTab = (['slides', 'readings', 'syllabus'] as Tab[]).find((t) => counts[t] > 0);
   const [chosenTab, setTab] = useState<Tab | null>(null);
   const tab = chosenTab ?? firstTab ?? 'slides';
   const [reading, setReading] = useState<Reading | null>(null);
@@ -142,8 +139,8 @@ export default function CoursePage({
     setReviewProgress('Starting…');
     // Review handouts repeat the sessions, so they feed the frameworks, terms and quiz but
     // don't get a session of their own.
-    const sessions = uniqueSessions(sections.slides.filter((file) => !isStudyAid(file.filename)));
-    const handouts = sections.slides.filter((file) => isStudyAid(file.filename));
+    const sessions = sessionsOf(sections.slides);
+    const handouts = sections.slides.filter((file) => !sessions.includes(file) && isStudyAid(file.filename));
     const picks = [
       ...sections.syllabus.slice(0, 2).map((file) => ({ file, kind: 'syllabus' })),
       ...sessions.slice(0, 30).map((file) => ({ file, kind: 'slides' })),
@@ -214,7 +211,6 @@ export default function CoursePage({
   const emptyText: Record<Exclude<Tab, 'review'>, string> = {
     slides: 'No slides or session files found for this class.',
     readings: 'No readings or cases found for this class.',
-    assignments: 'No assignments found for this class.',
     syllabus: 'No syllabus found for this class.',
   };
 

@@ -400,3 +400,14 @@ def test_a_stalled_ai_service_gives_a_clear_timeout(monkeypatch: pytest.MonkeyPa
     res = client.post("/chat", headers=HEADERS, json={"message": "hi"})
     assert res.status_code == 504
     assert "too long" in res.json()["detail"]
+
+
+def test_a_question_to_every_class_hears_from_several_classes() -> None:
+    """A question to every class takes at most three passages from any one class."""
+    hits = [{"filename": f"Econ (A) SP2026/f{i}.pdf", "score": 0.9 - i / 100} for i in range(6)]
+    hits += [{"filename": "Marketing (B) SP2026/m.pdf", "score": 0.5}]
+    spread = backend.spread_across_classes(hits)
+    folders = [h["filename"].split("/")[0] for h in spread]
+    assert folders.count("Econ (A) SP2026") == 3
+    assert "Marketing (B) SP2026" in folders
+    assert [h["score"] for h in spread] == sorted((h["score"] for h in spread), reverse=True)

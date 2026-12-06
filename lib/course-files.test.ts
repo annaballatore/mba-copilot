@@ -7,6 +7,7 @@ import {
   prettySources,
   sectionsOf,
   sessionKey,
+  sessionsOf,
   uniqueSessions,
   type BookFile,
 } from './course-files.ts';
@@ -173,4 +174,34 @@ test('source notes in an answer show the file name, not its whole path', () => {
   const text = 'CLV matters (Source: Marketing (Kristen Lane) SP2026/Session+1_Intro+%26+CLV.pdf). Also (Source: Notes.md).';
   assert.equal(prettySources(text), 'CLV matters (Source: Session 1_Intro & CLV). Also (Source: Notes).');
   assert.equal(prettySources('No sources here (see above).'), 'No sources here (see above).');
+});
+
+test('handouts and solution copies are not sessions of their own', () => {
+  const names = [
+    'Class 4_Segmented_Pricing_I - SLIDES_Corradini.pdf',
+    'Class 4_Segmented_Pricing_I _handout_1P.pdf',
+    'Lec01 - Introduction -ds.pdf',
+    'Lec01 - Introduction -ds_withsolution.pdf',
+    'Session 1 - Fall 2026.pptx',
+    'Session 1 - Prompts.pdf',
+    'Session 6 and 7 - Basic Procedures_Full.pdf',
+    'Session 6 and 7_additional journal entry.pdf',
+  ];
+  const shown = sessionsOf(names.map((n) => file(n))).map((f) => displayName(f.filename));
+  assert.deepEqual(shown, [
+    'Class 4_Segmented_Pricing_I - SLIDES_Corradini',
+    'Lec01 - Introduction -ds',
+    'Session 1 - Fall 2026',
+    'Session 6 and 7 - Basic Procedures_Full',
+  ]);
+});
+
+test('a session that only has a handout-style file keeps it', () => {
+  const names = ['AIDep_session_1_slides-handout-1up.pdf', 'AIDep_session_2_slides-handout-1up.pdf'];
+  assert.equal(sessionsOf(names.map((n) => file(n))).length, 2);
+});
+
+test('numbered tracks in one class stay separate', () => {
+  const names = ['eq1_stocks_intro.pdf', 'fi1_ts_fwd_swap.pdf', 'eff1_anomalies.pdf'];
+  assert.equal(sessionsOf(names.map((n) => file(n))).length, 3);
 });

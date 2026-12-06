@@ -38,7 +38,7 @@ import type {
   UploadResponse,
 } from './types';
 import { DEFAULT_SETTINGS } from './types';
-import { buildCourses, type Course } from '@/lib/courses';
+import { buildCourses, courseFolderOf, type Course } from '@/lib/courses';
 import { displayName, prettySources } from '@/lib/course-files';
 import { summarizeUploads } from '@/lib/upload-summary';
 import { addRecent, parseRecent, RECENT_KEY, type Recent } from '@/lib/library-search';
@@ -173,8 +173,11 @@ export default function Home() {
 
   const courses = useMemo(() => buildCourses(documents), [documents]);
   const currentCourse = openFolder ? (courses.find((c) => c.folder === openFolder) ?? null) : null;
-  const accent = currentCourse?.color.cover;
+  // "Ask all your classes" searches every class at once, from the home screen.
+  const [askAll, setAskAll] = useState(false);
+  const accent = currentCourse?.color.cover ?? '#57534e';
   const bookMode = currentCourse !== null && !chatOpen;
+  const chatMode = askAll || (currentCourse !== null && chatOpen);
 
   const tokenStats = useMemo(() => {
     // Token counting with model context limits
@@ -729,13 +732,46 @@ export default function Home() {
     'What are the practical applications mentioned?',
   ];
 
+  const suggestedAllQuestions = [
+    'Where did we discuss pricing, and what did each class say?',
+    'Which frameworks show up in more than one class?',
+    'What did I learn about leadership across my classes?',
+    'Compare how different classes treat risk',
+  ];
+
   const searchScope = scopeLabel(selectedDocIds, documents.map((d) => d.id), documentsLoaded);
 
   // Opening a book searches only that class; closing it brings back the student's own ticks.
   // A conversation stays with its book. Both wait while an answer is on its way, so it
   // can't land in the wrong book.
+  const ALL_CHAT = '__all__';
+
+  const openAll = () => {
+    if (isLoading) return;
+    setMessages(chatsRef.current.get(ALL_CHAT) ?? []);
+    setInput('');
+    setError(null);
+    setExpandedSources(new Set());
+    setSelectedDocIds(documents.map((d) => d.id));
+    setAskAll(true);
+  };
+
+  const closeAll = () => {
+    if (isLoading) return;
+    chatsRef.current.set(ALL_CHAT, messages);
+    setMessages([]);
+    setInput('');
+    setExpandedSources(new Set());
+    setSelectedDocIds(restoreSelection(documents.map((d) => d.id), readStoredList(DESELECTED_KEY)));
+    setAskAll(false);
+  };
+
   const openBook = (course: Course, fileId?: string) => {
     if (isLoading) return;
+    if (askAll) {
+      chatsRef.current.set(ALL_CHAT, messages);
+      setAskAll(false);
+    }
     setPendingFileId(fileId ?? null);
     setRecent((prev) => {
       const next = addRecent(prev, course.folder, Date.now());
@@ -753,6 +789,17 @@ export default function Home() {
     setSelectedDocIds(course.documentIds);
     setChatOpen(false);
     setOpenFolder(course.folder);
+  };
+
+  // From an answer's source: show the file in its class.
+  const openSourceFile = (documentId: string, filename: string) => {
+    if (currentCourse) {
+      setPendingFileId(documentId);
+      setChatOpen(false);
+      return;
+    }
+    const course = courses.find((c) => c.folder === courseFolderOf(filename));
+    if (course) openBook(course, documentId);
   };
 
   const closeBook = () => {
@@ -969,7 +1016,7 @@ export default function Home() {
         {/* Main Chat Area */}
         <main className="flex-1 flex flex-col min-w-0">
           {/* Header */}
-          {currentCourse && !bookMode && (
+          {chatMode && (
           <header
             className="bg-cream-50 border-b-4 border-stone-200 px-4 sm:px-6 py-4 flex items-center gap-4"
             style={accent ? { borderBottomColor: accent } : undefined}
@@ -982,26 +1029,26 @@ export default function Home() {
               <FolderCog className="w-5 h-5" />
               <span className="hidden sm:inline">Manage materials</span>
             </button>
-            {currentCourse && (
+            {chatMode && (
               <button
-                onClick={() => setChatOpen(false)}
+                onClick={() => (askAll ? closeAll() : setChatOpen(false))}
                 disabled={isLoading}
                 className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors disabled:opacity-50"
-                title="Back to this class"
+                title={askAll ? 'Back to all classes' : 'Back to this class'}
               >
                 <ArrowLeft className="w-4 h-4" />
-                Class
+                {askAll ? 'All classes' : 'Class'}
               </button>
             )}
             <div className="flex-1 min-w-0">
               <h1 className="text-xl font-semibold text-slate-800 truncate">
-                {currentCourse ? currentCourse.title : 'Afterclass'}
+                {currentCourse ? currentCourse.title : 'All your classes'}
               </h1>
               <div className="flex items-center gap-3">
                 <p className="text-sm text-slate-500 hidden sm:block truncate">
                   {currentCourse
                     ? `${currentCourse.instructor ?? 'Your class'} · Searching ${searchScope}`
-                    : 'Your classes. Your notes. Knowledge you can come back to.'}
+                    : `Searching ${searchScope}`}
                 </p>
                 {messages.length > 0 && (
                   <div className="hidden sm:flex items-center gap-2">
@@ -1033,7 +1080,7 @@ export default function Home() {
                 )}
               </div>
             </div>
-            {currentCourse && (
+            {chatMode && (
               <button
                 onClick={handleNewChat}
                 className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
@@ -1064,7 +1111,7 @@ export default function Home() {
               onFileOpened={() => setPendingFileId(null)}
               onReviewSaved={handleDocumentSynced}
             />
-          ) : !currentCourse ? (
+          ) : !currentCourse && !askAll ? (
             <div className="flex-1 overflow-y-auto bg-cream-100">
               <Library
                 courses={courses}
@@ -1076,6 +1123,7 @@ export default function Home() {
                 onOpen={openBook}
                 onManage={() => setManaging(true)}
                 onSettings={() => setSettingsOpen(true)}
+                onAskAll={openAll}
               />
             </div>
           ) : (
@@ -1086,14 +1134,15 @@ export default function Home() {
               <div className="max-w-2xl mx-auto text-center py-8 sm:py-12">
                 <Sparkles className="w-12 h-12 mx-auto mb-4" style={{ color: accent }} />
                 <h2 className="font-serif text-2xl font-bold text-slate-800 mb-2">
-                  {currentCourse.title}
+                  {currentCourse ? currentCourse.title : 'Ask all your classes'}
                 </h2>
                 <p className="text-slate-600 mb-8">
-                  Ask anything about this class. I answer from its readings, slides and notes,
-                  and show you where each answer came from.
+                  {currentCourse
+                    ? 'Ask anything about this class. I answer from its readings, slides and notes, and show you where each answer came from.'
+                    : 'Ask across every class at once, such as “Where did we talk about pricing?” I answer from your materials and show you the class and file each answer came from.'}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {suggestedQuestions.map((q, i) => (
+                  {(currentCourse ? suggestedQuestions : suggestedAllQuestions).map((q, i) => (
                     <button
                       key={i}
                       onClick={() => setInput(q)}
@@ -1201,17 +1250,12 @@ export default function Home() {
                                       {Math.round(source.score * 100)}%
                                     </span>
                                   </div>
-                                  {currentCourse && (
-                                    <button
-                                      onClick={() => {
-                                        setPendingFileId(source.document_id);
-                                        setChatOpen(false);
-                                      }}
-                                      className="mb-2 text-xs font-medium text-columbia-700 underline"
-                                    >
-                                      Open this file in the class
-                                    </button>
-                                  )}
+                                  <button
+                                    onClick={() => openSourceFile(source.document_id, source.filename)}
+                                    className="mb-2 text-xs font-medium text-columbia-700 underline"
+                                  >
+                                    Open this file in {currentCourse ? 'the class' : (courses.find((c) => c.folder === courseFolderOf(source.filename))?.title ?? 'its class')}
+                                  </button>
                                   {source.text && (
                                     <p className="text-xs text-slate-600 leading-relaxed italic border-l-2 border-columbia-300 pl-3 py-1 bg-white/50 rounded">
                                       &ldquo;{source.text.length > 200 ? source.text.substring(0, 200) + '...' : source.text}&rdquo;

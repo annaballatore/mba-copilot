@@ -75,9 +75,15 @@ export function classify(filename: string): FileKind {
   return 'readings';
 }
 
-/** Exam-review handouts: kept after the numbered sessions they follow. */
+// Companions to a session rather than a session of their own: handouts, solutions, prompt
+// sheets, pod packets, pre-class reading and "additional" examples.
+const COMPANION =
+  /handout|with[\s_-]?solutions?|\b1up\b|pod[\s_-]?packet|\bprompts?\b|pre-?class|additional|summary of|scoring\s?card|concepts from class|calculus|review session/i;
+
+/** Handouts and exam-review files: kept after the numbered sessions, and not sessions themselves. */
 export function isStudyAid(filename: string): boolean {
-  return /^review\b/i.test(displayName(filename));
+  const name = displayName(filename);
+  return /^review\b/i.test(name) || COMPANION.test(name);
 }
 
 export interface Sections {
@@ -124,6 +130,10 @@ export function sessionKey(filename: string): string {
   let name = displayName(filename).toLowerCase();
   const copy = /[\s_-]*(annotated|before[\s_-]?class|after[\s_-]?class|afterclass|class|handout|updated|v\d+)$/;
   while (copy.test(name)) name = name.replace(copy, '');
+  // "Class 4_Segmented_Pricing_I - SLIDES" and "Class 4 ..._Full": one session, however it is
+  // worded after the number. Classes with several numbered tracks (eq1, fi1) have no such word.
+  const numbered = /(?<![a-z])(class|session|lecture|lec|week|day)[\s_]*0*(\d{1,2}[a-z]?)(?!\d)/.exec(name);
+  if (numbered) return `${numbered[1] === 'lec' ? 'lecture' : numbered[1]} ${numbered[2]}`;
   return name.replace(/[\s_-]+/g, ' ').trim();
 }
 
@@ -138,6 +148,28 @@ export function uniqueSessions<T extends { filename: string }>(files: T[]): T[] 
     }
   }
   return files.filter((file) => best.get(sessionKey(file.filename)) === file);
+}
+
+/**
+ * The sessions among a class's slide files, one per session, in order. Handouts, solutions and
+ * the like are left out, unless a session has nothing else ("session_3_slides-handout-1up" is
+ * then that session's slides).
+ */
+export function sessionsOf<T extends { filename: string }>(slides: T[]): T[] {
+  const main = uniqueSessions(slides.filter((f) => !isStudyAid(f.filename)));
+  const have = new Set(main.map((f) => sessionKey(f.filename)));
+  const rescued = uniqueSessions(
+    slides.filter(
+      (f) =>
+        isStudyAid(f.filename) &&
+        !/^review\b|review session/i.test(displayName(f.filename)) &&
+        /(class|session|lecture|lec|week|day)[\s_]*\d/i.test(displayName(f.filename)) &&
+        !have.has(sessionKey(f.filename)),
+    ),
+  );
+  return [...main, ...rescued].sort((a, b) =>
+    displayName(a.filename).localeCompare(displayName(b.filename), undefined, { numeric: true, sensitivity: 'base' }),
+  );
 }
 
 /**
