@@ -39,7 +39,7 @@ export default function SignInPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+    <div className="min-h-screen flex items-center justify-center bg-cream-100 p-4">
       <div className="bg-white rounded-2xl shadow-lg p-8 w-full max-w-md">
         <div className="flex justify-center mb-6">
           <div className="w-16 h-16 bg-columbia-100 rounded-full flex items-center justify-center">
@@ -48,10 +48,10 @@ export default function SignInPage() {
         </div>
 
         <h1 className="text-2xl font-semibold text-center text-slate-800 mb-2">
-          Welcome to MBA Copilot
+          Welcome to Afterclass
         </h1>
         <p className="text-slate-500 text-center mb-6">
-          Sign in to continue
+          Your classes. Your notes. Knowledge you can come back to.
         </p>
 
         <form onSubmit={handleSubmit}>

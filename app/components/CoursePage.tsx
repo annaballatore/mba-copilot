@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ClipboardList,
   FileText,
+  FolderCog,
   GraduationCap,
   Loader2,
   MessageCircle,
@@ -14,12 +15,10 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { isValidElement, useMemo, useState, type ReactNode } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import { useEffect, useMemo, useState } from 'react';
 import { displayName, isStudyAid, needsTopic, sectionsOf, uniqueSessions, type BookFile } from '@/lib/course-files';
 import type { Course } from '@/lib/courses';
-import { parseVisual } from '@/lib/visuals';
-import ReviewVisual from './ReviewVisual';
+import ReviewDocument from './ReviewDocument';
 import type { Document } from '../types';
 
 type Tab = 'slides' | 'review' | 'readings' | 'assignments' | 'syllabus';
@@ -29,6 +28,12 @@ interface CoursePageProps {
   files: BookFile[];
   onBack: () => void;
   onAsk: () => void;
+  /** Opens the materials panel (uploads, folders, Canvas sync). */
+  onManage: () => void;
+  /** A file to open straight away (from a search result or a source link); null for none. */
+  openFileId: string | null;
+  /** The file named by `openFileId` has been handled. */
+  onFileOpened: () => void;
   /** A new review was saved: add it to the document list (and drop the one it replaced). */
   onReviewSaved: (doc: Document, replacedIds: string[]) => void;
 }
@@ -54,7 +59,16 @@ async function errorText(res: Response): Promise<string> {
   return typeof text === 'string' && text ? text : 'Something went wrong. Try again.';
 }
 
-export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved }: CoursePageProps) {
+export default function CoursePage({
+  course,
+  files,
+  onBack,
+  onAsk,
+  onManage,
+  openFileId,
+  onFileOpened,
+  onReviewSaved,
+}: CoursePageProps) {
   const sections = useMemo(() => sectionsOf(files), [files]);
   const counts: Record<Tab, number> = {
     slides: sections.slides.length,
@@ -85,6 +99,21 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
       setReading({ file, state: 'error', chunks: [] });
     }
   };
+
+  const openById = (id: string) => {
+    const file = files.find((f) => f.id === id);
+    if (file) void openFile(file);
+  };
+
+  // A search result or source link sends us here with a file to show.
+  useEffect(() => {
+    if (!openFileId) return;
+    const file = files.find((f) => f.id === openFileId);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (file) void openFile(file);
+    onFileOpened();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openFileId]);
 
   const choose = async (next: Tab) => {
     setTab(next);
@@ -120,7 +149,8 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
       ...sessions.slice(0, 30).map((file) => ({ file, kind: 'slides' })),
       ...[...handouts.slice(0, 6), ...sections.readings.slice(0, 12)].map((file) => ({ file, kind: 'readings' })),
     ];
-    const results: ({ kind: string; title: string; notes: string } | null)[] = picks.map(() => null);
+    const results: ({ kind: string; title: string; notes: string; id: string; passages?: number; slides?: string } | null)[] =
+      picks.map(() => null);
     let next = 0;
     let finished = 0;
     const worker = async () => {
@@ -135,11 +165,11 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
               body: JSON.stringify({ id: file.id, kind, variety: index }),
             });
             if (!res.ok) throw new Error(await errorText(res));
-            const data = (await res.json()) as { notes: string; topic?: string };
+            const data = (await res.json()) as { notes: string; topic?: string; passages?: number; slides?: string };
             const name = displayName(file.filename);
             // A file named only "01-2026S" gets the topic the AI found in its heading.
             const title = data.topic && needsTopic(name) ? `${name}: ${data.topic}` : name;
-            results[index] = { kind, title, notes: data.notes };
+            results[index] = { kind, title, notes: data.notes, id: file.id, passages: data.passages, slides: data.slides };
           } catch {
             // Tried twice: this file is left out of the review.
           }
@@ -189,37 +219,45 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" style={{ backgroundColor: tint }}>
-      {/* Cover */}
-      <header
-        className="px-4 pb-0 pt-4 text-white sm:px-8"
-        style={{ backgroundColor: cover, backgroundImage: 'linear-gradient(135deg, rgba(255,255,255,0.15), rgba(0,0,0,0.15))' }}
-      >
-        <div className="flex items-start justify-between gap-3">
+    <div className="flex min-h-0 flex-1 flex-col bg-cream-100">
+      {/* Cover: the class's colour marks where you are */}
+      <header className="border-b border-stone-200 bg-cream-50 px-4 pt-4 sm:px-8" style={{ borderTop: `6px solid ${cover}` }}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             onClick={onBack}
-            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-white/90 hover:bg-white/15"
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-stone-600 hover:bg-stone-100"
           >
             <ArrowLeft className="h-4 w-4" />
-            Library
+            All classes
           </button>
-          <button
-            onClick={onAsk}
-            className="flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-semibold shadow-sm transition-transform hover:-translate-y-0.5"
-            style={{ color: spine }}
-          >
-            <MessageCircle className="h-4 w-4" />
-            Ask Copilot
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onManage}
+              className="flex items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50"
+            >
+              <FolderCog className="h-4 w-4" />
+              <span className="hidden sm:inline">Manage materials</span>
+            </button>
+            <button
+              onClick={onAsk}
+              className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90"
+              style={{ backgroundColor: spine }}
+            >
+              <MessageCircle className="h-4 w-4" />
+              Ask a question
+            </button>
+          </div>
         </div>
-        <div className="mt-3 max-w-3xl pb-4">
-          <p className="text-xs font-semibold uppercase tracking-wider text-white/80">
+        <div className="mt-4 max-w-3xl pb-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
             {course.instructor ?? 'Class'}
             {course.term ? ` · ${course.term}` : ''}
           </p>
-          <h1 className="mt-1 font-serif text-2xl font-bold leading-tight sm:text-3xl">{course.title}</h1>
+          <h1 className="mt-1 break-words font-serif text-2xl font-semibold leading-tight text-stone-800 sm:text-3xl">
+            {course.title}
+          </h1>
         </div>
-        <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="Sections of this book">
+        <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="Sections of this class">
           {TABS.map(({ id, label, icon: Icon }) => {
             const active = tab === id;
             return (
@@ -227,17 +265,15 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
                 key={id}
                 onClick={() => void choose(id)}
                 aria-current={active ? 'page' : undefined}
-                className={`flex shrink-0 items-center gap-2 rounded-t-lg px-4 py-2.5 text-sm font-medium transition-colors ${
-                  active ? 'bg-white text-slate-800' : 'text-white/85 hover:bg-white/15'
+                className={`flex shrink-0 items-center gap-2 border-b-4 px-4 py-2.5 text-sm font-medium transition-colors ${
+                  active ? 'text-stone-900' : 'border-transparent text-stone-500 hover:text-stone-800'
                 }`}
-                style={active ? { color: spine } : undefined}
+                style={active ? { borderBottomColor: cover } : undefined}
               >
                 <Icon className="h-4 w-4" />
                 {label}
                 {id !== 'review' && (
-                  <span className={`rounded-full px-1.5 text-xs ${active ? 'bg-slate-100' : 'bg-white/20'}`}>
-                    {counts[id]}
-                  </span>
+                  <span className="rounded-full bg-stone-100 px-1.5 text-xs text-stone-600">{counts[id]}</span>
                 )}
               </button>
             );
@@ -259,6 +295,7 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
               color={cover}
               tint={tint}
               onWrite={() => void writeReview()}
+              onOpenSource={openById}
             />
           ) : list.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-300 bg-white/70 p-6 text-center text-slate-500">
@@ -281,8 +318,9 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium text-slate-800">{displayName(file.filename)}</span>
-                      <span className="text-xs text-slate-500">
-                        {file.chunks} {file.chunks === 1 ? 'passage' : 'passages'}
+                      <span className="text-xs text-stone-500">
+                        <span className="font-medium text-emerald-700">Ready for AI search</span> · {file.chunks}{' '}
+                        {file.chunks === 1 ? 'passage' : 'passages'}
                       </span>
                     </span>
                   </button>
@@ -305,7 +343,7 @@ export default function CoursePage({ course, files, onBack, onAsk, onReviewSaved
               <div className="min-w-0">
                 <h2 className="font-serif text-lg font-bold text-slate-800">{displayName(reading.file.filename)}</h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  The text your copilot saved from this file, in passages. The original layout and images
+                  The text Afterclass saved from this file, in passages. The original layout and images
                   aren’t kept.
                 </p>
               </div>
@@ -349,26 +387,21 @@ interface ReviewPageProps {
   color: string;
   tint: string;
   onWrite: () => void;
+  onOpenSource: (documentId: string) => void;
 }
 
-/** Renders a review's Markdown, drawing each ```visual block as a diagram. */
-function reviewComponents(color: string, tint: string): Components {
-  return {
-    pre: ({ children }) => {
-      const code: ReactNode = Array.isArray(children) ? children[0] : children;
-      if (isValidElement(code)) {
-        const props = code.props as { className?: string; children?: ReactNode };
-        if (props.className?.includes('language-visual')) {
-          const visual = parseVisual(String(props.children ?? ''));
-          return visual ? <ReviewVisual visual={visual} color={color} tint={tint} /> : null;
-        }
-      }
-      return <pre>{children}</pre>;
-    },
-  };
-}
-
-function ReviewPage({ hasReview, text, busy, error, fileCount, progress, color, tint, onWrite }: ReviewPageProps) {
+function ReviewPage({
+  hasReview,
+  text,
+  busy,
+  error,
+  fileCount,
+  progress,
+  color,
+  tint,
+  onWrite,
+  onOpenSource,
+}: ReviewPageProps) {
   return (
     <div>
       {error && (
@@ -384,11 +417,9 @@ function ReviewPage({ hasReview, text, busy, error, fileCount, progress, color, 
           <p className="mt-1 text-xs text-slate-500">This takes a few minutes. Keep this page open.</p>
         </div>
       ) : text ? (
-        <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
-          <div className="markdown-content text-slate-700">
-            <ReactMarkdown components={reviewComponents(color, tint)}>{text}</ReactMarkdown>
-          </div>
-          <div className="mt-6 flex items-center justify-between gap-3 border-t border-slate-200 pt-4">
+        <article>
+          <ReviewDocument text={text} color={color} tint={tint} onOpenSource={onOpenSource} />
+          <div className="mt-6 flex items-center justify-between gap-3 border-t border-stone-200 pt-4">
             <p className="text-xs text-slate-500">
               Written by AI from your class files. It’s saved with the class, so chat can use it too.
             </p>

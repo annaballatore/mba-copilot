@@ -1,10 +1,12 @@
-// Types for MBA Copilot
+// Types for Afterclass
 
 export interface Message {
   role: 'user' | 'assistant';
   content: string;
   sources?: Source[];
   weakMatches?: boolean; // No passage reached the minimum relevance: sources are the closest ones
+  failed?: boolean; // The answer couldn't be written: `content` says why
+  retryQuestion?: string; // The question to ask again when `failed`
 }
 
 export interface Source {
@@ -12,6 +14,8 @@ export interface Source {
   score: number;
   filename: string;
   document_id: string;
+  passage?: number; // Which passage of the file (counting from 1)
+  slides?: string; // The slide or slides it covers, only when the deck itself says so
 }
 
 export interface Document {

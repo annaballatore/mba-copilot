@@ -94,7 +94,8 @@ def test_notes_are_taken_from_one_files_opening(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai("- Pricing notes", seen))
     body = {"id": "s1", "kind": "slides"}
     result = client.post("/review/notes", headers=HEADERS, json=body).json()
-    assert result == {"notes": "- Pricing notes", "topic": ""}
+    assert result["notes"] == "- Pricing notes" and result["topic"] == ""
+    assert result["passages"] == 1 and result["slides"] == ""
     assert "Pricing slide" in seen["prompt"]
 
 
@@ -281,9 +282,121 @@ def test_a_slides_topic_line_is_split_off_for_the_heading(monkeypatch: pytest.Mo
     result = client.post(
         "/review/notes", headers=HEADERS, json={"id": "s1", "kind": "slides"}
     ).json()
-    assert result == {"notes": "**Takeaway:** CLV.", "topic": "Customer lifetime value"}
+    assert result["notes"] == "**Takeaway:** CLV."
+    assert result["topic"] == "Customer lifetime value"
     # Other kinds of file are left exactly as written.
     other = client.post(
         "/review/notes", headers=HEADERS, json={"id": "s1", "kind": "readings"}
     ).json()
     assert other["notes"].startswith("Topic:") and other["topic"] == ""
+
+
+def test_slide_numbers_come_only_from_the_decks_own_markers() -> None:
+    """Slide numbers come only from the decks own markers."""
+    deck = ["--- Slide 1 ---\nIntro", "--- Slide 2 ---\nPricing\n\n--- Slide 3 ---\nCost"]
+    assert backend._slide_span(deck) == "1\u20133"
+    assert backend._slide_span(["no markers in a PDF"]) == ""
+    # A passage that starts partway through slide 4 still belongs to slide 4.
+    assert backend._passage_slides("more of it\n--- Slide 5 ---\nNext") == "4\u20135"
+    assert backend._passage_slides("--- Slide 5 ---\nNext") == "5"
+    assert backend._passage_slides("plain page text") == ""
+
+
+def test_notes_say_where_they_were_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Notes say where they were read."""
+    deck = ["--- Slide 1 ---\nA", "--- Slide 2 ---\nB"]
+    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({"s1": deck}))
+    monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai("- notes", {}))
+    result = client.post(
+        "/review/notes", headers=HEADERS, json={"id": "s1", "kind": "slides"}
+    ).json()
+    assert (result["passages"], result["slides"]) == (2, "1\u20132")
+
+
+def test_a_session_links_back_to_its_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session links back to its file, and never cites a page it doesnt have."""
+    note = {"id": "s1", "passages": 8, "slides": "1\u201324"}
+    line = backend._source_line("Session 1", note)
+    assert line == "*Source: [Session 1, slides 1\u201324](source:s1)*"
+    pdf = backend._source_line("Reading", {"id": "r1", "passages": 3, "slides": ""})
+    assert "opening passages 1\u20133" in pdf and "slides" not in pdf
+    assert backend._source_line("Session 1", {"title": "no id"}) == ""
+    assert backend._source_line("X", {"id": "a b", "passages": 1}) == ""
+
+
+def test_a_stated_count_is_made_to_match_its_list() -> None:
+    """Six roles over five bullets becomes five roles."""
+    text = (
+        "AI plays six roles in the firm:\n\n- Analyst\n- Advisor\n- Agent\n- Auditor\n- Architect\n"
+    )
+    fixed = backend._fix_counts(text)
+    assert fixed.startswith("AI plays five roles in the firm:")
+    assert backend._fix_counts(fixed) == fixed  # Already right: left alone.
+    digits = "The 3 stages are:\n1. Plan\n2. Build\n3. Run\n4. Review"
+    assert backend._fix_counts(digits).startswith("The 4 stages are:")
+
+
+def test_counts_are_left_alone_when_unclear() -> None:
+    """Counts are left alone when unclear."""
+    two_counts = "Three roles and four steps:\n- a\n- b"
+    assert backend._fix_counts(two_counts) == two_counts
+    no_list = "There are six roles in a firm."
+    assert backend._fix_counts(no_list) == no_list
+
+
+def test_a_diagram_title_count_matches_its_steps() -> None:
+    """A diagram title count matches its steps."""
+    line = '{"type":"flow","title":"Six stages of launch","steps":[{"label":"a"},{"label":"b"},{"label":"c"}]}'
+    assert "Three stages of launch" in backend._fix_counts(line)
+    untitled = '{"type":"flow","title":"Launch","steps":[{"label":"a"},{"label":"b"}]}'
+    assert backend._fix_counts(untitled) == untitled
+
+
+def test_search_returns_one_passage_per_file_with_its_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Search returns one passage per file with its source."""
+    hits = [
+        {
+            "score": 0.8,
+            "text": "--- Slide 7 ---\nPricing",
+            "filename": "A/s.pptx",
+            "document_id": "d1",
+            "metadata": {"chunk_index": 2},
+        },
+        {
+            "score": 0.7,
+            "text": "second hit, same file",
+            "filename": "A/s.pptx",
+            "document_id": "d1",
+            "metadata": {"chunk_index": 3},
+        },
+        {
+            "score": 0.1,
+            "text": "too weak",
+            "filename": "A/w.pdf",
+            "document_id": "d2",
+            "metadata": {"chunk_index": 0},
+        },
+    ]
+    monkeypatch.setattr(backend, "generate_embedding", lambda text: [0.0])
+    monkeypatch.setattr(backend, "query_similar", lambda e, k, ids: hits)
+    out = client.post("/search", headers=HEADERS, json={"query": "pricing"}).json()
+    assert len(out["results"]) == 1
+    first = out["results"][0]
+    assert (first["document_id"], first["passage"], first["slides"]) == ("d1", 3, "7")
+    assert client.post("/search", headers=HEADERS, json={"query": " "}).status_code == 400
+    bad = {"query": "x", "document_ids": "nope"}
+    assert client.post("/search", headers=HEADERS, json=bad).status_code == 400
+
+
+def test_a_stalled_ai_service_gives_a_clear_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stalled AI service gives a clear timeout, not endless loading."""
+
+    def stalled(request: Any) -> Any:
+        raise TimeoutError("Request timed out.")
+
+    monkeypatch.setattr(backend, "_answer_question", stalled)
+    res = client.post("/chat", headers=HEADERS, json={"message": "hi"})
+    assert res.status_code == 504
+    assert "too long" in res.json()["detail"]

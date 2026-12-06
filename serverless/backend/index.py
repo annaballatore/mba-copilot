@@ -1,4 +1,4 @@
-"""MBA Copilot - FastAPI Backend.
+"""Afterclass - FastAPI Backend.
 
 A RAG-powered document Q&A system for MBA students.
 """
@@ -48,7 +48,7 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="MBA Copilot API", root_path="/backend")
+app = FastAPI(title="Afterclass API", root_path="/backend")
 
 app.add_middleware(
     CORSMiddleware,
@@ -94,7 +94,7 @@ async def require_internal_auth(
 
 
 class Config:
-    """Configuration settings for the MBA Copilot application."""
+    """Configuration settings for the Afterclass application."""
 
     # OpenAI
     OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
@@ -148,6 +148,10 @@ def get_openai() -> OpenAI:
         _openai_client = OpenAI(
             api_key=config.OPENAI_API_KEY,
             base_url=config.OPENAI_BASE_URL,
+            # The default waits ten minutes and retries twice, so a stalled AI service left
+            # a question on its loading dots for half an hour. Fail fast; callers retry once.
+            timeout=60.0,
+            max_retries=0,
         )
 
     return _openai_client
@@ -428,12 +432,23 @@ def generate_document_id() -> str:
 
 
 def generate_embedding(text: str) -> list[float]:
-    """Generate embedding for a single text string."""
+    """Generate embedding for a single text string.
+
+    The AI service now and then times out, so a failed request is tried twice more.
+    """
     client = get_openai()
-    response = client.embeddings.create(
-        model=config.EMBEDDING_MODEL, input=text, dimensions=config.EMBEDDING_DIMENSIONS
-    )
-    return response.data[0].embedding
+    for attempt in range(3):
+        try:
+            response = client.embeddings.create(
+                model=config.EMBEDDING_MODEL, input=text, dimensions=config.EMBEDDING_DIMENSIONS
+            )
+            return response.data[0].embedding
+        except Exception:
+            if attempt == 2:
+                raise
+            logger.warning("The embedding request failed; trying again", exc_info=True)
+            time.sleep(1.5)
+    raise RuntimeError("unreachable")
 
 
 async def generate_embeddings_batch(texts: list[str]) -> list[list[float]]:
@@ -785,13 +800,21 @@ def generate_answer(
         weak_matches=weak_matches,
         nothing_selected=nothing_selected,
     )
-    response = get_openai().chat.completions.create(
-        model=chat_model or config.CHAT_MODEL,
-        messages=cast("list[ChatCompletionMessageParam]", messages),
-        temperature=0.3,  # Low: answers should stay close to the documents.
-        max_tokens=1000,
-    )
-    return response.choices[0].message.content or ""
+    for attempt in range(2):
+        try:
+            response = get_openai().chat.completions.create(
+                model=chat_model or config.CHAT_MODEL,
+                messages=cast("list[ChatCompletionMessageParam]", messages),
+                temperature=0.3,  # Low: answers should stay close to the documents.
+                max_tokens=1000,
+            )
+            return response.choices[0].message.content or ""
+        except Exception:
+            if attempt == 1:
+                raise
+            logger.warning("The AI request failed; trying once more", exc_info=True)
+            time.sleep(2)
+    return ""
 
 
 # =============================================================================
@@ -845,57 +868,72 @@ class MoveRequest(BaseModel):
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest) -> ChatResponse:
-    """Chat endpoint - answer questions using RAG retrieval."""
+    """Chat endpoint - answer questions using RAG retrieval.
+
+    The work is blocking (AI and Pinecone calls), so it runs in a worker thread and doesn't
+    hold up other requests while it waits.
+    """
     try:
-        settings = request.settings or ChatSettings()
-
-        # An empty selection means the student unticked every document (a missing one means
-        # all of them), so skip retrieval entirely, and tell the model it was their choice.
-        nothing_selected = request.document_ids == []
-        similar: list[dict[str, Any]] = []
-        if not nothing_selected:
-            query_embedding = generate_embedding(request.message)
-
-            # Retrieve more candidates than we'll use
-            similar = query_similar(
-                query_embedding,
-                top_k=config.RETRIEVAL_TOP_K,
-                document_ids=request.document_ids,
-            )
-
-        context_chunks, weak = pick_excerpts(
-            similar, top_k=settings.top_k, min_score=settings.min_score
-        )
-
-        answer = generate_answer(
-            request.message,
-            excerpts=context_chunks,
-            history=request.history,
-            chat_model=settings.chat_model,
-            system_prompt=settings.system_prompt,
-            weak_matches=weak,
-            nothing_selected=nothing_selected,
-        )
-
-        # Return sources from context_chunks (what was actually used)
-        sources = [
-            {
-                "text": c["text"],
-                "score": c["score"],
-                "filename": c["filename"],
-                "document_id": c["document_id"],
-                "metadata": c.get("metadata", {}),
-            }
-            for c in context_chunks
-        ]
-
-        return ChatResponse(answer=answer, sources=sources, weak_matches=weak)
-
+        return await asyncio.to_thread(_answer_question, request)
     except HTTPException:
         raise
     except Exception as e:
         logger.exception("Error generating chat response")
+        if "timed out" in str(e).lower() or type(e).__name__ == "APITimeoutError":
+            raise HTTPException(
+                status_code=504,
+                detail="The AI service took too long to answer. Please try again.",
+            ) from e
         raise HTTPException(status_code=500, detail="Failed to generate a response.") from e
+
+
+def _answer_question(request: ChatRequest) -> ChatResponse:
+    """Retrieve passages for one question and write the answer."""
+    settings = request.settings or ChatSettings()
+
+    # An empty selection means the student unticked every document (a missing one means
+    # all of them), so skip retrieval entirely, and tell the model it was their choice.
+    nothing_selected = request.document_ids == []
+    similar: list[dict[str, Any]] = []
+    if not nothing_selected:
+        query_embedding = generate_embedding(request.message)
+
+        # Retrieve more candidates than we'll use
+        similar = query_similar(
+            query_embedding,
+            top_k=config.RETRIEVAL_TOP_K,
+            document_ids=request.document_ids,
+        )
+
+    context_chunks, weak = pick_excerpts(
+        similar, top_k=settings.top_k, min_score=settings.min_score
+    )
+
+    answer = generate_answer(
+        request.message,
+        excerpts=context_chunks,
+        history=request.history,
+        chat_model=settings.chat_model,
+        system_prompt=settings.system_prompt,
+        weak_matches=weak,
+        nothing_selected=nothing_selected,
+    )
+
+    # Return sources from context_chunks (what was actually used)
+    sources = [
+        {
+            "text": c["text"],
+            "score": c["score"],
+            "filename": c["filename"],
+            "document_id": c["document_id"],
+            "passage": int((c.get("metadata") or {}).get("chunk_index", 0)) + 1,
+            "slides": _passage_slides(str(c["text"])),
+            "metadata": c.get("metadata", {}),
+        }
+        for c in context_chunks
+    ]
+
+    return ChatResponse(answer=answer, sources=sources, weak_matches=weak)
 
 
 class _FileObj:
@@ -1555,6 +1593,8 @@ async def canvas_extract(request: dict[str, Any]) -> dict[str, Any]:
 
 REVIEW_FILE_NAME = "Quick Review.md"
 # How many passages from the start of each kind of file the notes are written from.
+SEARCH_MIN_SCORE = 0.25  # Below this a passage isn't a useful match for a search
+SEARCH_MAX_RESULTS = 12
 NOTES_PASSAGES = {"syllabus": 6, "slides": 8, "readings": 3}
 NOTES_MAX_CHARS = 16_000
 REVIEW_MAX_FILES = 80
@@ -1584,6 +1624,9 @@ _REVIEW_RULES = (
     " time, and the class's own examples and numbers. Prefer a diagram to a paragraph"
     " wherever a process, comparison or framework can be drawn. Write formulas in plain"
     " text, never LaTeX. Never use Markdown tables.\n\n"
+    "CONSISTENCY: any number you state ('five roles') must equal the items you list, and a"
+    " diagram must show EVERY item the text lists for it, never a sample. If you are unsure of"
+    " a count, do not state one.\n\n"
     "DIAGRAMS: draw them as fenced blocks tagged visual, holding ONE line of JSON with no"
     " blank lines inside, in exactly one of these shapes:\n"
     '```visual\n{"type":"flow","title":"...","steps":[{"label":"...","detail":"..."}]}\n```\n'
@@ -1776,6 +1819,105 @@ def _drop_repeat_diagrams(sections: list[str]) -> list[str]:
     return [_DIAGRAM_BLOCK.sub(keep, section) for section in sections]
 
 
+_COUNT_WORDS = {
+    w: i
+    for i, w in enumerate(
+        [
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+        ],
+        start=2,
+    )
+}
+_COUNT_NAMES = {v: k for k, v in _COUNT_WORDS.items()}
+_COUNT_PHRASE = re.compile(
+    r"\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,2})\s+"
+    r"((?:[A-Za-z-]+\s+){0,2}?(?:roles|types|steps|stages|forces|pillars|elements|components|"
+    r"levers|drivers|principles|phases|factors|kinds|dimensions|parts|ways|questions|"
+    r"strategies|options|actors|players|tools|areas))\b",
+    re.IGNORECASE,
+)
+_LIST_ITEM = re.compile(r"^(?:[-*]|\d{1,2}[.)])\s+\S")
+
+
+def _stated_count(match: re.Match[str]) -> int:
+    word = match.group(1).lower()
+    return _COUNT_WORDS.get(word) or int(word)
+
+
+def _restate(match: re.Match[str], actual: int) -> str:
+    """The counted phrase again with the right number, in the style it was written."""
+    old = match.group(1)
+    new = str(actual) if old.isdigit() else _COUNT_NAMES[actual]
+    if old[:1].isupper():
+        new = new.capitalize()
+    return f"{new} {match.group(2)}"
+
+
+def _fix_counts(text: str) -> str:
+    """Make a stated count agree with the list under it ("six roles" over five bullets).
+
+    Only a line that states one count right before a list of 2 to 12 items is changed, and
+    only the number: the model counted the items it wrote, so the list is the better witness.
+    A diagram's title is checked the same way against its own steps.
+    """
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("{") and '"type"' in stripped:
+            lines[i] = _fix_visual_count(line)
+            continue
+        matches = list(_COUNT_PHRASE.finditer(line))
+        if len(matches) != 1 or _LIST_ITEM.match(stripped):
+            continue
+        j = i + 1
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        items = 0
+        while j < len(lines) and (lines[j].strip() == "" or _LIST_ITEM.match(lines[j])):
+            items += 1 if _LIST_ITEM.match(lines[j]) else 0
+            j += 1
+        match = matches[0]
+        if 2 <= items <= 12 and items != _stated_count(match):
+            lines[i] = line[: match.start()] + _restate(match, items) + line[match.end() :]
+    return "\n".join(lines)
+
+
+def _fix_visual_count(line: str) -> str:
+    """A diagram line with its title's count matching how many steps it draws."""
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return line
+    if not isinstance(data, dict) or not isinstance(data.get("title"), str):
+        return line
+    match = _COUNT_PHRASE.search(data["title"])
+    lists = [
+        v
+        for k, v in data.items()
+        if k in ("steps", "items", "layers", "sets") and isinstance(v, list)
+    ]
+    if not match or len(lists) != 1 or not 2 <= len(lists[0]) <= 12:
+        return line
+    if len(lists[0]) == _stated_count(match):
+        return line
+    data["title"] = (
+        data["title"][: match.start()]
+        + _restate(match, len(lists[0]))
+        + data["title"][match.end() :]
+    )
+    return json.dumps(data, ensure_ascii=False)
+
+
 def _tidy_review(text: str) -> str:
     """Repair what the model tends to get wrong in a review.
 
@@ -1799,11 +1941,81 @@ def _tidy_review(text: str) -> str:
         lines.append(line)
     if in_diagram:
         lines.append("```")
-    return _HEADING_ECHO.sub(r"\1", "\n".join(lines))
+    return _fix_counts(_HEADING_ECHO.sub(r"\1", "\n".join(lines)))
+
+
+_SLIDE_MARKER = re.compile(r"--- Slide (\d+) ---")
+
+
+def _slide_span(chunks: list[str]) -> str:
+    """The slides the passages cover ("1-12"), read from the deck's own slide markers.
+
+    Empty when the text has none (a PDF or Word file keeps no page numbers), so a slide or
+    page number is only ever one that is really in the file.
+    """
+    numbers = [int(n) for n in _SLIDE_MARKER.findall("\n".join(chunks))]
+    if not numbers:
+        return ""
+    low, high = min(numbers), max(numbers)
+    return str(low) if low == high else f"{low}\u2013{high}"
+
+
+def _passage_slides(text: str) -> str:
+    """The slide or slides one passage covers, from the deck's own markers ("" if none).
+
+    A passage that starts partway through a slide has no marker for it, so the slide before
+    its first marker is counted too: slides run in order, so that is the one it starts in.
+    """
+    numbers = [int(n) for n in _SLIDE_MARKER.findall(text)]
+    if not numbers:
+        return ""
+    low, high = min(numbers), max(numbers)
+    if not text.lstrip().startswith("--- Slide") and low > 1:
+        low -= 1
+    return str(low) if low == high else f"{low}\u2013{high}"
+
+
+@app.post("/search")
+async def search_materials(request: dict[str, Any]) -> dict[str, Any]:
+    """The passages that best match a few words, one per file, with where each came from."""
+    query = str(request.get("query", "")).strip()[:300]
+    document_ids = request.get("document_ids")
+    if not query:
+        raise HTTPException(status_code=400, detail="Type something to search for.")
+    if document_ids is not None and not (
+        isinstance(document_ids, list) and all(isinstance(i, str) for i in document_ids)
+    ):
+        raise HTTPException(status_code=400, detail="The documents to search aren't valid.")
+    try:
+        embedding = await asyncio.to_thread(generate_embedding, query)
+        matches = await asyncio.to_thread(query_similar, embedding, 40, document_ids)
+    except Exception as e:
+        logger.exception("Error searching the materials")
+        raise HTTPException(status_code=500, detail="The search didn't work. Try again.") from e
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for match in matches:
+        document_id = str(match["document_id"])
+        if document_id in seen or match["score"] < SEARCH_MIN_SCORE:
+            continue
+        seen.add(document_id)
+        results.append(
+            {
+                "document_id": document_id,
+                "filename": match["filename"],
+                "text": str(match["text"])[:400],
+                "score": match["score"],
+                "passage": int((match.get("metadata") or {}).get("chunk_index", 0)) + 1,
+                "slides": _passage_slides(str(match["text"])),
+            }
+        )
+        if len(results) == SEARCH_MAX_RESULTS:
+            break
+    return {"results": results}
 
 
 @app.post("/review/notes")
-async def review_notes(request: dict[str, Any]) -> dict[str, str]:
+async def review_notes(request: dict[str, Any]) -> dict[str, Any]:
     """Detailed study notes from one file, the first step of writing a class review."""
     kind = request.get("kind")
     document_id = str(request.get("id", ""))
@@ -1835,21 +2047,50 @@ async def review_notes(request: dict[str, Any]) -> dict[str, str]:
     first, _, rest = notes.partition("\n")
     if kind == "slides" and first.strip().lower().startswith("topic:"):
         topic, notes = first.split(":", 1)[1].strip()[:100], rest.strip()
-    return {"notes": notes, "topic": topic}
+    return {"notes": notes, "topic": topic, "passages": len(chunks), "slides": _slide_span(chunks)}
 
 
-def _review_notes(notes: object) -> list[tuple[str, str, str]]:
-    """The (kind, title, notes) triples sent for the final review, after checking them."""
+_SLIDE_SPAN = re.compile(r"\d{1,3}(?:\u2013\d{1,3})?")
+
+
+def _source_line(title: str, note: dict[str, Any]) -> str:
+    """A link back to the file a note came from, or "" when the note carries no file id.
+
+    The slide numbers come from the deck itself (see ``_slide_span``); a file without them
+    is cited by the passages that were read, never by a made-up page.
+    """
+    document_id = str(note.get("id", ""))
+    passages = note.get("passages")
+    if not _DOCUMENT_ID.fullmatch(document_id) or not isinstance(passages, int):
+        return ""
+    slides = str(note.get("slides", ""))
+    where = (
+        f"slides {slides}"
+        if _SLIDE_SPAN.fullmatch(slides)
+        else f"opening passages 1\u2013{max(1, min(passages, 99))}"
+    )
+    label = re.sub(r"[\[\]()]", "", title)[:120]
+    return f"*Source: [{label}, {where}](source:{document_id})*"
+
+
+def _review_notes(notes: object) -> list[tuple[str, str, str, str]]:
+    """The (kind, title, notes, source line) tuples sent for the final review, checked."""
     if not isinstance(notes, list) or not 0 < len(notes) <= REVIEW_MAX_FILES:
         raise HTTPException(status_code=400, detail="The notes for the review aren't valid.")
-    checked: list[tuple[str, str, str]] = []
+    checked: list[tuple[str, str, str, str]] = []
     for note in notes:
         if not isinstance(note, dict):
             raise HTTPException(status_code=400, detail="The notes for the review aren't valid.")
         kind, title, body = (str(note.get(k, "")) for k in ("kind", "title", "notes"))
         if kind in NOTES_PASSAGES and body.strip():
+            clean_title = _defused(title[:200]).strip()
             checked.append(
-                (kind, _defused(title[:200]).strip(), _defused(body[:REVIEW_NOTE_CHARS]))
+                (
+                    kind,
+                    clean_title,
+                    _defused(body[:REVIEW_NOTE_CHARS]),
+                    _source_line(clean_title, note),
+                )
             )
     if not checked:
         raise HTTPException(status_code=422, detail="This class has no notes to review.")
@@ -1867,7 +2108,7 @@ async def compose_review(request: dict[str, Any]) -> dict[str, Any]:
     if not folder or "/" in folder:
         raise HTTPException(status_code=400, detail="Pick a class to review.")
     notes = _review_notes(request.get("notes"))
-    material = "\n\n---\n\n".join(f"[{kind}: {title}]\n{body}" for kind, title, body in notes)
+    material = "\n\n---\n\n".join(f"[{kind}: {title}]\n{body}" for kind, title, body, _ in notes)
     material = material[:REVIEW_TOTAL_CHARS]
     try:
         prompt = f"Class: {folder}\n\n<notes>\n{material}\n</notes>"
@@ -1880,8 +2121,8 @@ async def compose_review(request: dict[str, Any]) -> dict[str, Any]:
         )
         sessions = _drop_repeat_diagrams(
             [
-                f"### {title}\n\n{_tidy_review(body)}"
-                for kind, title, body in notes
+                f"### {title}\n\n{_tidy_review(body)}" + (f"\n\n{source}" if source else "")
+                for kind, title, body, source in notes
                 if kind == "slides"
             ]
         )

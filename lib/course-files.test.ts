@@ -4,6 +4,7 @@ import {
   classify,
   displayName,
   needsTopic,
+  prettySources,
   sectionsOf,
   sessionKey,
   uniqueSessions,
@@ -166,4 +167,10 @@ test('templates, exercises and culture decks are not slides', () => {
 test('"3. Title" is not treated as a session, but "3 - Title" is', () => {
   assert.equal(classify('A/3.+GM.pdf'), 'readings');
   assert.equal(classify('A/3+-+Your+Customers.pdf'), 'slides');
+});
+
+test('source notes in an answer show the file name, not its whole path', () => {
+  const text = 'CLV matters (Source: Marketing (Kristen Lane) SP2026/Session+1_Intro+%26+CLV.pdf). Also (Source: Notes.md).';
+  assert.equal(prettySources(text), 'CLV matters (Source: Session 1_Intro & CLV). Also (Source: Notes).');
+  assert.equal(prettySources('No sources here (see above).'), 'No sources here (see above).');
 });

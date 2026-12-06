@@ -7,7 +7,11 @@ const config: Config = {
   ],
   theme: {
     extend: {
+      fontFamily: {
+        serif: ['var(--font-lora)', 'Georgia', 'serif'],
+      },
       colors: {
+        cream: { 50: '#fdfbf6', 100: '#faf6ee', 200: '#f3ecdd', 300: '#e8dec9' },
         columbia: {
           50: '#f0f7ff',
           100: '#e0efff',

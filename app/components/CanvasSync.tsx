@@ -203,7 +203,7 @@ export default function CanvasSync({
           <p className="mt-1 text-xs text-slate-600">
             {stored.lastSuccessAt
               ? `Last successful sync: ${formatTime(stored.lastSuccessAt)}`
-              : 'No successful sync yet.'}
+              : 'No successful sync recorded in this browser yet.'}
           </p>
           <button
             onClick={() => void start(null)}
@@ -222,6 +222,36 @@ export default function CanvasSync({
             <p role="alert" className="mt-2 text-xs text-red-700">
               {runError}
             </p>
+          )}
+
+          {last && !running && (
+            <div
+              className={`mt-2 rounded-lg border p-2 text-xs ${
+                last.failed.length > 0 ? 'border-red-200 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              }`}
+            >
+              <p className="font-medium">
+                {last.failed.length > 0
+                  ? `${last.failed.length} ${last.failed.length === 1 ? 'file' : 'files'} didn’t import`
+                  : 'Everything imported'}
+              </p>
+              <p className="mt-0.5">
+                {last.added.length + last.updated.length} imported · {last.unchanged} already up to date ·{' '}
+                {last.failed.length} failed
+              </p>
+              {fileFailures.length > 0 && (
+                <button
+                  onClick={() => void start('all')}
+                  disabled={!canStart}
+                  className="mt-1.5 rounded-md bg-red-600 px-2.5 py-1 font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  Retry failed {fileFailures.length === 1 ? 'file' : 'files'}
+                </button>
+              )}
+              <p className="mt-1.5 text-[11px] opacity-75">
+                Sync history is kept in this browser only. Files imported from another computer still show in your classes.
+              </p>
+            </div>
           )}
 
           {last && !running && (

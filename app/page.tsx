@@ -5,9 +5,11 @@ import {
   ChevronDown,
   ChevronRight,
   FileText,
+  FolderCog,
   FolderUp,
-  Menu,
+  Loader2,
   MessageSquarePlus,
+  RotateCcw,
   Send,
   Settings,
   Sparkles,
@@ -17,10 +19,11 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDropzone, type DropEvent } from 'react-dropzone';
 import ReactMarkdown from 'react-markdown';
-import Bookshelf from './components/Bookshelf';
 import CanvasSync from './components/CanvasSync';
 import CoursePage from './components/CoursePage';
 import DocumentTree from './components/DocumentTree';
+import Library from './components/Library';
+import { Prose } from './components/ReviewDocument';
 import PasswordGate from './components/PasswordGate';
 import SetupDiagnostics from './components/SetupDiagnostics';
 import SettingsModal, { loadSettings } from './components/SettingsModal';
@@ -36,7 +39,9 @@ import type {
 } from './types';
 import { DEFAULT_SETTINGS } from './types';
 import { buildCourses, type Course } from '@/lib/courses';
+import { displayName, prettySources } from '@/lib/course-files';
 import { summarizeUploads } from '@/lib/upload-summary';
+import { addRecent, parseRecent, RECENT_KEY, type Recent } from '@/lib/library-search';
 import {
   DESELECTED_KEY,
   deselectedOf,
@@ -80,7 +85,7 @@ async function embedInBatches(
   for (let i = 0; i < chunks.length; i += EMBED_BATCH_SIZE) {
     const batch = chunks.slice(i, i + EMBED_BATCH_SIZE);
     const done = Math.min(i + batch.length, total_chunks);
-    setStatus(`Indexing ${displayName}... (${done}/${total_chunks} chunks) Do not refresh the page.`);
+    setStatus(`Uploaded. Getting ${displayName} ready for AI search… (${done} of ${total_chunks} passages) Do not refresh the page.`);
 
     const res = await fetch('/api/backend/embed-batch', {
       method: 'POST',
@@ -141,9 +146,13 @@ export default function Home() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   // null: follow the documents (the upload area is open while there are none); a click sets it.
   const [uploadAreaOpen, setUploadAreaOpen] = useState<boolean | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState(320); // Default 320px (was w-80 = 20rem = 320px)
-  const [isResizing, setIsResizing] = useState(false);
+  // The materials panel (uploads, folders, Canvas sync) stays closed until asked for.
+  const [managing, setManaging] = useState(false);
+  const [recent, setRecent] = useState<Recent[]>([]);
+  // A file to open as soon as its class page shows (from a search result or a source link).
+  const [pendingFileId, setPendingFileId] = useState<string | null>(null);
+  // Seconds the current question has waited, for the progress message under the loading dots.
+  const [waited, setWaited] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResult | null>(null);
@@ -159,7 +168,7 @@ export default function Home() {
   // The open book's folder, or null on the shelf. Each book keeps its own conversation.
   const [openFolder, setOpenFolder] = useState<string | null>(null);
   const chatsRef = useRef<Map<string, Message[]>>(new Map());
-  // An open book shows its contents; Ask Copilot opens its chat.
+  // An open book shows its contents; Ask a question opens its chat.
   const [chatOpen, setChatOpen] = useState(false);
 
   const courses = useMemo(() => buildCourses(documents), [documents]);
@@ -230,7 +239,22 @@ export default function Home() {
     setSettings(loadSettings());
     foldersRef.current = readStoredList(FOLDERS_KEY);
     setFolders(foldersRef.current);
+    try {
+      setRecent(parseRecent(localStorage.getItem(RECENT_KEY)));
+    } catch {
+      // Storage can be unavailable (private mode): "Continue learning" just stays empty.
+    }
   }, []);
+
+  // Counts the seconds a question has been waiting, to say what is happening.
+  useEffect(() => {
+    if (!isLoading) return;
+    const timer = setInterval(() => setWaited((n) => n + 1), 1000);
+    return () => {
+      clearInterval(timer);
+      setWaited(0);
+    };
+  }, [isLoading]);
 
   useEffect(() => {
     documentsRef.current = documents;
@@ -266,35 +290,43 @@ export default function Home() {
     }
   }, [error]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || isLoading) return;
+  // Asks one question. A retry asks the same question again without repeating it on screen.
+  const ask = async (question: string, retry = false) => {
+    if (!question || isLoading) return;
     // undefined searches every document, [] none, and null means the document list
     // hasn't loaded, so the ticks can't be honoured yet (see lib/selection.ts).
     const scope = retrievalScope(selectedDocIds, documents.map((d) => d.id), documentsLoaded);
     if (scope === null) return;
 
-    const userMessage = input.trim();
+    // On a retry the failed answer goes, and the question stays where it was.
+    const history = retry ? messages.slice(0, -2) : messages;
+    setMessages(retry ? (prev) => prev.slice(0, -1) : (prev) => [...prev, { role: 'user', content: question }]);
     setInput('');
-    setMessages((prev) => [...prev, { role: 'user', content: userMessage }]);
     setIsLoading(true);
     setError(null);
 
+    // Gives up after 100 seconds: the AI service sometimes stalls, and waiting forever
+    // looks the same as working.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 100_000);
     try {
       const res = await fetch('/api/backend/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: userMessage,
-          history: messages.map(({ role, content }) => ({ role, content })), // Only send role and content, not sources
+          message: question,
+          history: history.map(({ role, content }) => ({ role, content })), // Only send role and content, not sources
           settings: settings,
           document_ids: scope,
         }),
+        signal: controller.signal,
       });
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || 'Failed to get response');
+        throw new Error(
+          errData.detail || 'Afterclass couldn’t reach its answer service. Check your connection and try again.',
+        );
       }
 
       const data: ChatResponse = await res.json();
@@ -308,18 +340,24 @@ export default function Home() {
         },
       ]);
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'An error occurred';
-      setError(errorMessage);
+      const reason = controller.signal.aborted
+        ? 'The AI service took too long to answer.'
+        : err instanceof Error
+          ? err.message
+          : 'Something went wrong.';
       setMessages((prev) => [
         ...prev,
-        {
-          role: 'assistant',
-          content: 'Sorry, I encountered an error. Please try again.',
-        },
+        { role: 'assistant', content: reason, failed: true, retryQuestion: question },
       ]);
     } finally {
+      clearTimeout(timer);
       setIsLoading(false);
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void ask(input.trim());
   };
 
   const processFiles = useCallback(async (files: File[]) => {
@@ -696,8 +734,18 @@ export default function Home() {
   // Opening a book searches only that class; closing it brings back the student's own ticks.
   // A conversation stays with its book. Both wait while an answer is on its way, so it
   // can't land in the wrong book.
-  const openBook = (course: Course) => {
+  const openBook = (course: Course, fileId?: string) => {
     if (isLoading) return;
+    setPendingFileId(fileId ?? null);
+    setRecent((prev) => {
+      const next = addRecent(prev, course.folder, Date.now());
+      try {
+        localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      } catch {
+        // The list still works for this visit.
+      }
+      return next;
+    });
     setMessages(chatsRef.current.get(course.folder) ?? []);
     setInput('');
     setError(null);
@@ -740,45 +788,11 @@ export default function Home() {
     setExpandedSources(newExpanded);
   };
 
-  const handleMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    setIsResizing(true);
-  };
-
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!isResizing) return;
-
-      // Set min width to 240px and max width to 600px
-      const newWidth = Math.min(Math.max(e.clientX, 240), 600);
-      setSidebarWidth(newWidth);
-    };
-
-    const handleMouseUp = () => {
-      setIsResizing(false);
-    };
-
-    if (isResizing) {
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
-      // Prevent text selection while resizing
-      document.body.style.userSelect = 'none';
-      document.body.style.cursor = 'col-resize';
-    }
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
-    };
-  }, [isResizing]);
-
   return (
     <PasswordGate>
       <div className="flex flex-col h-screen">
         {diagnostics && !diagnostics.ok && <SetupDiagnostics result={diagnostics} />}
-        <div className="flex flex-1 min-h-0 bg-slate-50">
+        <div className="flex flex-1 min-h-0 bg-cream-100">
         {/* Error Banner */}
         {error && (
           <div className="fixed top-0 left-0 right-0 z-50 bg-red-500 text-white px-4 py-2 text-center text-sm">
@@ -798,29 +812,39 @@ export default function Home() {
           onSave={setSettings}
         />
 
-        {/* Sidebar */}
-        {!bookMode && (
+        {/* Manage materials: uploads, folders and Canvas sync, closed until asked for */}
+        {managing && (
+        <div
+          className="fixed inset-0 z-40 flex bg-black/30"
+          onClick={() => setManaging(false)}
+        >
         <aside
-          className="bg-white border-r border-slate-200 flex flex-col overflow-hidden flex-shrink-0 relative"
-          style={{
-            width: sidebarOpen ? `${sidebarWidth}px` : '0px',
-            transition: isResizing ? 'none' : 'width 0.3s'
-          }}
+          className="flex h-full w-full max-w-md flex-col overflow-hidden bg-cream-50 shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+          aria-label="Manage materials"
         >
           <div className="p-4 border-b border-slate-200">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-slate-800">
-                {currentCourse ? 'Contents' : 'Documents'}
-              </h2>
+              <div>
+                <h2 className="font-serif text-lg font-semibold text-stone-800">
+                  Manage materials
+                </h2>
+                <p className="text-xs text-stone-500">
+                  {documentsLoaded
+                    ? `${documents.length} ${documents.length === 1 ? 'file is' : 'files are'} ready for AI search`
+                    : 'Loading your files…'}
+                </p>
+              </div>
               <button
-                onClick={() => setSidebarOpen(false)}
-                className="p-1 hover:bg-slate-100 rounded lg:hidden"
+                onClick={() => setManaging(false)}
+                className="rounded p-1.5 hover:bg-stone-100"
+                aria-label="Close"
               >
-                <X className="w-4 h-4 text-slate-500" />
+                <X className="w-5 h-5 text-stone-500" />
               </button>
             </div>
 
-            {!currentCourse && (
+            {(
               <>
             {!showUploadArea && (
               <button
@@ -938,56 +962,46 @@ export default function Home() {
             />
           </div>
 
-          {/* Resize Handle */}
-          {sidebarOpen && (
-            <div
-              onMouseDown={handleMouseDown}
-              className="absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-columbia-400 transition-colors group"
-              style={{
-                backgroundColor: isResizing ? '#93c5fd' : 'transparent'
-              }}
-            >
-              <div className="absolute top-0 right-0 w-1 h-full group-hover:w-1 group-hover:bg-columbia-500" />
-            </div>
-          )}
         </aside>
+        </div>
         )}
 
         {/* Main Chat Area */}
         <main className="flex-1 flex flex-col min-w-0">
           {/* Header */}
-          {!bookMode && (
+          {currentCourse && !bookMode && (
           <header
-            className="bg-white border-b-4 border-slate-200 px-4 sm:px-6 py-4 flex items-center gap-4"
+            className="bg-cream-50 border-b-4 border-stone-200 px-4 sm:px-6 py-4 flex items-center gap-4"
             style={accent ? { borderBottomColor: accent } : undefined}
           >
             <button
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
-              title={sidebarOpen ? 'Close sidebar' : 'Open sidebar'}
+              onClick={() => setManaging(true)}
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-stone-700 hover:bg-stone-100"
+              title="Choose which files to search"
             >
-              <Menu className="w-5 h-5 text-slate-600" />
+              <FolderCog className="w-5 h-5" />
+              <span className="hidden sm:inline">Manage materials</span>
             </button>
             {currentCourse && (
               <button
                 onClick={() => setChatOpen(false)}
                 disabled={isLoading}
                 className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors disabled:opacity-50"
-                title="Back to this class's book"
+                title="Back to this class"
               >
                 <ArrowLeft className="w-4 h-4" />
-                Book
+                Class
               </button>
             )}
             <div className="flex-1 min-w-0">
               <h1 className="text-xl font-semibold text-slate-800 truncate">
-                {currentCourse ? currentCourse.title : 'MBA Copilot'}
+                {currentCourse ? currentCourse.title : 'Afterclass'}
               </h1>
               <div className="flex items-center gap-3">
                 <p className="text-sm text-slate-500 hidden sm:block truncate">
                   {currentCourse
                     ? `${currentCourse.instructor ?? 'Your class'} · Searching ${searchScope}`
-                    : 'Choose a book to open a class'}
+                    : 'Your classes. Your notes. Knowledge you can come back to.'}
                 </p>
                 {messages.length > 0 && (
                   <div className="hidden sm:flex items-center gap-2">
@@ -1045,24 +1059,29 @@ export default function Home() {
               files={documents.filter((d) => currentCourse.documentIds.includes(d.id))}
               onBack={closeBook}
               onAsk={() => setChatOpen(true)}
+              onManage={() => setManaging(true)}
+              openFileId={pendingFileId}
+              onFileOpened={() => setPendingFileId(null)}
               onReviewSaved={handleDocumentSynced}
             />
           ) : !currentCourse ? (
-            <div className="flex-1 overflow-y-auto bg-gradient-to-b from-amber-50/60 to-slate-50">
-              <Bookshelf
+            <div className="flex-1 overflow-y-auto bg-cream-100">
+              <Library
                 courses={courses}
+                documents={documents}
                 loaded={documentsLoaded}
                 error={documentsError}
+                recent={recent}
+                activeFolder={recent[0]?.folder ?? null}
                 onOpen={openBook}
+                onManage={() => setManaging(true)}
+                onSettings={() => setSettingsOpen(true)}
               />
             </div>
           ) : (
           <>
           {/* Messages */}
-          <div
-            className="flex-1 overflow-y-auto p-4 sm:p-6"
-            style={{ backgroundColor: currentCourse.color.tint }}
-          >
+          <div className="flex-1 overflow-y-auto bg-cream-100 p-4 sm:p-6">
             {messages.length === 0 ? (
               <div className="max-w-2xl mx-auto text-center py-8 sm:py-12">
                 <Sparkles className="w-12 h-12 mx-auto mb-4" style={{ color: accent }} />
@@ -1087,7 +1106,26 @@ export default function Home() {
               </div>
             ) : (
               <div className="max-w-3xl mx-auto space-y-6">
-                {messages.map((msg, i) => (
+                {messages.map((msg, i) =>
+                  msg.failed ? (
+                    <div key={i} className="flex justify-start">
+                      <div role="alert" className="max-w-[90%] rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 shadow-sm">
+                        <p className="font-semibold">Couldn’t get an answer</p>
+                        <p className="mt-1">{msg.content}</p>
+                        <p className="mt-1 text-xs text-red-700">
+                          Your question is saved. Nothing was lost: try again in a moment.
+                        </p>
+                        <button
+                          onClick={() => void ask(msg.retryQuestion ?? '', true)}
+                          disabled={isLoading || i !== messages.length - 1}
+                          className="mt-3 inline-flex items-center gap-2 rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-4 w-4" />
+                          Try again
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
                   <div
                     key={i}
                     className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -1105,8 +1143,23 @@ export default function Home() {
                           msg.role === 'user' ? 'text-white' : 'text-slate-700'
                         }`}
                       >
-                        <ReactMarkdown>{msg.content}</ReactMarkdown>
+                        {msg.role === 'assistant' ? (
+                          <Prose
+                            text={prettySources(msg.content)}
+                            color={accent ?? '#475569'}
+                            tint="#f5f5f4"
+                            onOpenSource={() => {}}
+                          />
+                        ) : (
+                          <ReactMarkdown>{msg.content}</ReactMarkdown>
+                        )}
                       </div>
+                      {msg.role === 'assistant' && (msg.sources?.length ?? 0) === 0 && (
+                        <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                          Nothing in this class’s materials matched your question, so this answer isn’t
+                          backed by your files. Check it before relying on it.
+                        </p>
+                      )}
                       {msg.sources && msg.sources.length > 0 && (
                         <div className="mt-4 pt-4 border-t border-slate-200">
                           <button
@@ -1137,14 +1190,28 @@ export default function Home() {
                                   <div className="flex items-start justify-between mb-2">
                                     <div className="flex items-center gap-2 flex-1">
                                       <FileText className="w-3.5 h-3.5 text-columbia-600 flex-shrink-0" />
-                                      <span className="font-semibold text-slate-800 text-xs">
-                                        {source.filename}
+                                      <span className="font-semibold text-slate-800 text-xs break-all">
+                                        {displayName(source.filename)}
+                                        <span className="ml-2 font-normal text-slate-500">
+                                          {source.slides ? `Slide ${source.slides}` : source.passage ? `Passage ${source.passage}` : ''}
+                                        </span>
                                       </span>
                                     </div>
                                     <span className="text-xs font-bold text-columbia-600 bg-columbia-100 px-2 py-0.5 rounded-full">
                                       {Math.round(source.score * 100)}%
                                     </span>
                                   </div>
+                                  {currentCourse && (
+                                    <button
+                                      onClick={() => {
+                                        setPendingFileId(source.document_id);
+                                        setChatOpen(false);
+                                      }}
+                                      className="mb-2 text-xs font-medium text-columbia-700 underline"
+                                    >
+                                      Open this file in the class
+                                    </button>
+                                  )}
                                   {source.text && (
                                     <p className="text-xs text-slate-600 leading-relaxed italic border-l-2 border-columbia-300 pl-3 py-1 bg-white/50 rounded">
                                       &ldquo;{source.text.length > 200 ? source.text.substring(0, 200) + '...' : source.text}&rdquo;
@@ -1158,7 +1225,8 @@ export default function Home() {
                       )}
                     </div>
                   </div>
-                ))}
+                  ),
+                )}
                 {isLoading && (
                   <div className="flex justify-start">
                     <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-sm">
@@ -1167,6 +1235,16 @@ export default function Home() {
                         <div className="w-2 h-2 bg-slate-400 rounded-full loading-dot" />
                         <div className="w-2 h-2 bg-slate-400 rounded-full loading-dot" />
                       </div>
+                      <p className="mt-2 flex items-center gap-2 text-xs text-slate-500" aria-live="polite">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        {waited < 4
+                          ? 'Searching your class materials…'
+                          : waited < 10
+                            ? 'Reading the most relevant passages…'
+                            : waited < 30
+                              ? 'Writing your answer…'
+                              : 'Still working. The AI service is slow right now. I’ll stop and let you retry at 100 seconds.'}
+                      </p>
                     </div>
                   </div>
                 )}

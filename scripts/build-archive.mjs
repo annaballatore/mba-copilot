@@ -9,7 +9,7 @@
 //
 // --reviews is a folder of "<class folder name>.md" files (see scripts/export_reviews.py), so
 // each book also holds its saved Quick Review.
-import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -55,7 +55,24 @@ async function alreadyCopied(src, dest) {
   }
 }
 
+/** If an earlier run filed this file under another subfolder, return that path (same name and size). */
+async function filedElsewhere(src, to) {
+  const classDir = path.dirname(path.dirname(to));
+  const name = path.basename(to);
+  try {
+    for (const entry of await readdir(classDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const candidate = path.join(classDir, entry.name, name);
+      if (candidate !== to && (await alreadyCopied(src, candidate))) return candidate;
+    }
+  } catch {
+    // no class folder yet
+  }
+  return null;
+}
+
 let copied = 0;
+let moved = 0;
 let skipped = 0;
 let failed = 0;
 const manifest = [];
@@ -75,8 +92,14 @@ for (const folder of classFolders) {
         skipped += 1;
       } else if (!dryRun) {
         await mkdir(path.dirname(to), { recursive: true });
-        await copyFile(from, to);
-        copied += 1;
+        const old = await filedElsewhere(from, to);
+        if (old) {
+          await rename(old, to);
+          moved += 1;
+        } else {
+          await copyFile(from, to);
+          copied += 1;
+        }
       } else {
         copied += 1;
       }
@@ -122,6 +145,6 @@ if (!dryRun) {
 }
 
 console.log(
-  `\n${dryRun ? 'Would copy' : 'Copied'} ${copied} files, ${skipped} already there, ${failed} failed. Archive: ${target}`,
+  `\n${dryRun ? 'Would copy' : 'Copied'} ${copied} files, moved ${moved} to a new subfolder, ${skipped} already there, ${failed} failed. Archive: ${target}`,
 );
 process.exit(failed === 0 ? 0 : 1);

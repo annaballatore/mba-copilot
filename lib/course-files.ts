@@ -31,6 +31,13 @@ export function displayName(filename: string): string {
   return name.replace(/\s{2,}/g, ' ').trim();
 }
 
+const SOURCE_NOTE = /\(Source:\s*([^\n]*?\.(?:pdf|pptx|docx|md|txt|csv))\)/gi;
+
+/** An answer with its "(Source: Class folder/File+name.pdf)" notes shortened to "(Source: File name)". */
+export function prettySources(text: string): string {
+  return text.replace(SOURCE_NOTE, (_, file: string) => `(Source: ${displayName(file)})`);
+}
+
 const NOISE = /seating\s?chart|roster|class\s?list|zoom\s?link/i;
 const SYLLABUS = /syllabus|course[\s_]*at[\s_]*a[\s_]*glance/i;
 const SLIDES = new RegExp(

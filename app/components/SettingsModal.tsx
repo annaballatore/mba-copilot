@@ -146,7 +146,7 @@ export default function SettingsModal({ isOpen, onClose, settings, onSave }: Set
               placeholder="Instructions for the AI..."
             />
             <p className="text-xs text-slate-500 mt-1">
-              Customize how the AI responds. Your settings are saved in this browser only: people you share your copilot with get the defaults.
+              Customize how the AI responds. Your settings are saved in this browser only: people you share Afterclass with get the defaults.
             </p>
           </div>
         </div>

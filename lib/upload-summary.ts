@@ -23,12 +23,12 @@ export function summarizeUploads(outcome: UploadOutcome): { status: string; erro
   let status: string;
   if (failCount === 0) {
     status = folderName
-      ? `✓ Uploaded folder "${folderName}" (${plural(successCount, 'file')})`
-      : `✓ Uploaded ${plural(successCount, 'file')}`;
+      ? `✓ Uploaded folder "${folderName}" (${plural(successCount, 'file')}), ready for AI search`
+      : `✓ Uploaded ${plural(successCount, 'file')}, ready for AI search`;
   } else if (successCount === 0) {
-    status = `✗ ${folder}${failCount} failed`;
+    status = `✗ ${folder}${failCount} failed (not searchable)`;
   } else {
-    status = `✓ ${folder}${successCount} uploaded, ✗ ${failCount} failed`;
+    status = `✓ ${folder}${successCount} uploaded and ready for AI search, ✗ ${failCount} failed`;
   }
 
   if (failCount === 0 || !firstFailure) return { status, error: null };
