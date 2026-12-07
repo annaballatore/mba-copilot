@@ -2073,6 +2073,42 @@ async def review_notes(request: dict[str, Any]) -> dict[str, Any]:
     return {"notes": notes, "topic": topic, "passages": len(chunks), "slides": _slide_span(chunks)}
 
 
+# A diagram needs less text than a full review section, and shorter requests time out less.
+VISUAL_PASSAGES = 5
+VISUAL_MAX_CHARS = 7_000
+VISUAL_PROMPT = (
+    _REVIEW_RULES
+    + "\n\nYou are given the text of ONE session's slides. Draw the session's single most"
+    " useful diagram: the framework, process, comparison, equation or key numbers it teaches,"
+    " with ALL its parts. Reply with ONLY one fenced visual block and nothing else. Use the"
+    " shape that fits best; when several fit, prefer table, compare, flow or stats. If the text"
+    " has nothing that can be drawn, reply with exactly NONE."
+)
+
+
+@app.post("/visual")
+async def session_visual(request: dict[str, Any]) -> dict[str, Any]:
+    """One diagram drawn from a session's slide text, for the 'Visual summary' button."""
+    document_id = str(request.get("id", ""))
+    if not _DOCUMENT_ID.fullmatch(document_id):
+        raise HTTPException(status_code=400, detail="That file can't be drawn.")
+    try:
+        name, chunks = await asyncio.to_thread(_read_chunks, document_id, VISUAL_PASSAGES)
+        if not chunks:
+            raise HTTPException(status_code=422, detail="That file has no stored text.")
+        material = _defused("\n\n".join(chunks))[:VISUAL_MAX_CHARS]
+        reply = await _complete(
+            VISUAL_PROMPT, f"slides: {_defused(name)}\n\n<file>\n{material}\n</file>", 900
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Error drawing a visual for %s", document_id)
+        raise HTTPException(status_code=500, detail="Couldn't draw that session.") from e
+    match = _DIAGRAM_BLOCK.search(reply)
+    return {"visual": match.group(1).strip() if match else "", "slides": _slide_span(chunks)}
+
+
 _SLIDE_SPAN = re.compile(r"\d{1,3}(?:\u2013\d{1,3})?")
 
 

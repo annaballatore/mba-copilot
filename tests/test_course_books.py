@@ -411,3 +411,23 @@ def test_a_question_to_every_class_hears_from_several_classes() -> None:
     assert folders.count("Econ (A) SP2026") == 3
     assert "Marketing (B) SP2026" in folders
     assert [h["score"] for h in spread] == sorted((h["score"] for h in spread), reverse=True)
+
+
+def test_session_visual_returns_only_the_diagram(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The visual route keeps the diagram block and drops any chatter around it."""
+    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({"s1": ["Pricing slide"]}))
+    diagram = '{"type":"flow","title":"Pricing","steps":[{"label":"A"},{"label":"B"}]}'
+    reply = f"Here you go:\n```visual\n{diagram}\n```\nHope that helps"
+    monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai(reply, {}))
+    result = client.post("/visual", headers=HEADERS, json={"id": "s1"}).json()
+    assert result["visual"] == diagram
+
+
+def test_session_visual_says_none_when_nothing_draws(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A NONE reply gives an empty visual, and bad or empty files are refused."""
+    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({"s1": ["Intro"]}))
+    monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai("NONE", {}))
+    assert client.post("/visual", headers=HEADERS, json={"id": "s1"}).json()["visual"] == ""
+    assert client.post("/visual", headers=HEADERS, json={"id": "a b"}).status_code == 400
+    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({}))
+    assert client.post("/visual", headers=HEADERS, json={"id": "gone"}).status_code == 422

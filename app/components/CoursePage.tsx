@@ -8,6 +8,7 @@ import {
   Loader2,
   MessageCircle,
   Presentation,
+  Shapes,
   RefreshCw,
   ScrollText,
   Sparkles,
@@ -18,6 +19,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { displayName, isStudyAid, needsTopic, sectionsOf, sessionsOf, type BookFile } from '@/lib/course-files';
 import type { Course } from '@/lib/courses';
 import ReviewDocument from './ReviewDocument';
+import ReviewVisual from './ReviewVisual';
+import { parseVisual, type Visual } from '@/lib/visuals';
 import type { Document } from '../types';
 
 type Tab = 'slides' | 'review' | 'readings' | 'syllabus';
@@ -320,6 +323,7 @@ export default function CoursePage({
                       </span>
                     </span>
                   </button>
+                  {tab === 'slides' && <SessionVisual file={file} color={cover} tint={tint} onOpen={() => void openFile(file)} />}
                 </li>
               ))}
             </ul>
@@ -454,6 +458,103 @@ function ReviewPage({
           >
             Write the quick review
           </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+const VISUAL_CACHE = 'afterclass-visual-v1-';
+
+/**
+ * A "Visual summary" button under a session: the AI draws one diagram from the session's slide
+ * text (not the professor's own slide). Drawn on first click and kept in this browser.
+ */
+function SessionVisual({ file, color, tint, onOpen }: { file: BookFile; color: string; tint: string; onOpen: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<'idle' | 'loading' | 'error' | 'none'>('idle');
+  const [visual, setVisual] = useState<Visual | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const saved = window.localStorage.getItem(VISUAL_CACHE + file.id);
+    return saved ? parseVisual(saved) : null;
+  });
+
+  const draw = async () => {
+    setState('loading');
+    try {
+      const res = await fetch('/api/backend/visual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: file.id }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as { visual: string };
+      const drawn = data.visual ? parseVisual(data.visual) : null;
+      if (!drawn) {
+        setState('none');
+        return;
+      }
+      window.localStorage.setItem(VISUAL_CACHE + file.id, data.visual);
+      setVisual(drawn);
+      setState('idle');
+    } catch {
+      setState('error');
+    }
+  };
+
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && !visual && state !== 'loading') void draw();
+  };
+
+  return (
+    <div className="mt-1 pl-4">
+      <button
+        onClick={toggle}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium hover:bg-white"
+        style={{ color }}
+      >
+        <Shapes className="h-3.5 w-3.5" aria-hidden /> {open ? 'Hide visual summary' : 'Visual summary'}
+      </button>
+      {open && (
+        <div>
+          {state === 'loading' && (
+            <p className="flex items-center gap-2 py-3 text-sm text-slate-500">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Drawing this session…
+            </p>
+          )}
+          {state === 'error' && (
+            <p role="alert" className="py-3 text-sm text-red-700">
+              Couldn’t draw this one.{' '}
+              <button onClick={() => void draw()} className="font-medium underline">Try again</button>
+            </p>
+          )}
+          {state === 'none' && (
+            <p className="py-3 text-sm text-slate-500">This session’s text has nothing that draws cleanly.</p>
+          )}
+          {visual && (
+            <>
+              <ReviewVisual visual={visual} color={color} tint={tint} />
+              <p className="-mt-3 mb-3 text-xs text-stone-500">
+                Drawn by AI from the slide text, not the original slide.{' '}
+                <button onClick={onOpen} className="underline">Read the slide text</button>
+                {' · '}
+                <button
+                  onClick={() => {
+                    window.localStorage.removeItem(VISUAL_CACHE + file.id);
+                    setVisual(null);
+                    void draw();
+                  }}
+                  className="underline"
+                >
+                  Redraw
+                </button>
+              </p>
+            </>
+          )}
         </div>
       )}
     </div>
