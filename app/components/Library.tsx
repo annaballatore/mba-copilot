@@ -107,19 +107,24 @@ export default function Library({
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setRemote({ state: 'loading' });
+      // A stalled AI service must not leave the spinner running: give up after 45 seconds.
+      const limit = AbortSignal.timeout(45_000);
       try {
         const res = await fetch('/api/backend/search', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: trimmed }),
-          signal: controller.signal,
+          signal: AbortSignal.any([controller.signal, limit]),
         });
         if (!res.ok) throw new Error('Searching inside your files needs the AI service, which isn’t answering right now. Names and classes are still matched above. Try again in a minute.');
         const data = (await res.json()) as { results: PassageHit[] };
         setRemote({ state: 'done', results: data.results });
       } catch (err) {
         if (controller.signal.aborted) return;
-        setRemote({ state: 'error', message: err instanceof Error ? err.message : 'The search didn’t work.' });
+        const message = limit.aborted
+          ? 'The AI service isn’t answering, so searching inside your files is unavailable for now. Try again in a few minutes. Your classes, slides and reviews still open.'
+          : err instanceof Error ? err.message : 'The search didn’t work.';
+        setRemote({ state: 'error', message });
       }
     }, 450);
     return () => {
@@ -252,7 +257,7 @@ export default function Library({
             </h2>
             {remote.state === 'loading' && (
               <p className="flex items-center gap-2 text-sm text-stone-500">
-                <Loader2 className="h-4 w-4 animate-spin" /> Searching what’s inside your files…
+                <Loader2 className="h-4 w-4 animate-spin" /> Searching what’s inside your files (this can take a while if the AI service is slow)…
               </p>
             )}
             {remote.state === 'error' && (
