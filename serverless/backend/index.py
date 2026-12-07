@@ -431,23 +431,29 @@ def generate_document_id() -> str:
 # =============================================================================
 
 
+EMBEDDING_ATTEMPTS = 4
+EMBEDDING_TIMEOUT = 20.0
+
+
 def generate_embedding(text: str) -> list[float]:
     """Generate embedding for a single text string.
 
-    The AI service now and then times out, so a failed request is tried twice more.
+    An embedding normally takes a second or two, but the AI service sometimes stalls until it
+    gives up. So each try waits only 20 seconds and a failed one is tried again, up to four
+    times, which gets through far more often than one long wait.
     """
-    client = get_openai()
-    for attempt in range(3):
+    client = get_openai().with_options(timeout=EMBEDDING_TIMEOUT)
+    for attempt in range(EMBEDDING_ATTEMPTS):
         try:
             response = client.embeddings.create(
                 model=config.EMBEDDING_MODEL, input=text, dimensions=config.EMBEDDING_DIMENSIONS
             )
             return response.data[0].embedding
         except Exception:
-            if attempt == 2:
+            if attempt == EMBEDDING_ATTEMPTS - 1:
                 raise
             logger.warning("The embedding request failed; trying again", exc_info=True)
-            time.sleep(1.5)
+            time.sleep(1)
     raise RuntimeError("unreachable")
 
 
@@ -2014,7 +2020,10 @@ async def search_materials(request: dict[str, Any]) -> dict[str, Any]:
         matches = await asyncio.to_thread(query_similar, embedding, 40, document_ids)
     except Exception as e:
         logger.exception("Error searching the materials")
-        raise HTTPException(status_code=500, detail="The search didn't work. Try again.") from e
+        raise HTTPException(
+            status_code=500,
+            detail="The AI service isn't answering right now. Try again in a minute.",
+        ) from e
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
     for match in matches:

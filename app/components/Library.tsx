@@ -114,7 +114,7 @@ export default function Library({
           body: JSON.stringify({ query: trimmed }),
           signal: controller.signal,
         });
-        if (!res.ok) throw new Error('The search didn’t work. Try again.');
+        if (!res.ok) throw new Error('Searching inside your files needs the AI service, which isn’t answering right now. Names and classes are still matched above. Try again in a minute.');
         const data = (await res.json()) as { results: PassageHit[] };
         setRemote({ state: 'done', results: data.results });
       } catch (err) {
