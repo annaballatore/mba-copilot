@@ -18,9 +18,10 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { displayName, isStudyAid, needsTopic, sectionsOf, sessionsOf, type BookFile } from '@/lib/course-files';
 import type { Course } from '@/lib/courses';
-import ReviewDocument from './ReviewDocument';
+import ReviewDocument, { Prose } from './ReviewDocument';
 import ReviewVisual from './ReviewVisual';
 import { parseVisual, type Visual } from '@/lib/visuals';
+import { driveSearchUrl, slideCards } from '@/lib/slide-text';
 import type { Document } from '../types';
 
 type Tab = 'slides' | 'review' | 'readings' | 'syllabus';
@@ -343,9 +344,17 @@ export default function CoursePage({
               <div className="min-w-0">
                 <h2 className="font-serif text-lg font-bold text-slate-800">{displayName(reading.file.filename)}</h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  The text Afterclass saved from this file, in passages. The original layout and images
-                  aren’t kept.
+                  The text Afterclass saved from this file. The original layout and images aren’t kept.
                 </p>
+                <a
+                  href={driveSearchUrl(reading.file.filename)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2 inline-block rounded-lg px-3 py-1.5 text-sm font-medium text-white"
+                  style={{ backgroundColor: cover }}
+                >
+                  Open the original in Google Drive
+                </a>
               </div>
               <button onClick={() => setReading(null)} className="rounded p-1 hover:bg-slate-100" aria-label="Close">
                 <X className="h-5 w-5 text-slate-500" />
@@ -360,15 +369,16 @@ export default function CoursePage({
               {reading.state === 'error' && (
                 <p className="text-red-700">Couldn’t open this file. Close it and try again.</p>
               )}
-              {reading.state === 'ready' &&
-                reading.chunks.map((chunk, i) => (
-                  <section key={i} className="mb-5">
-                    <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                      Passage {i + 1} of {reading.chunks.length}
-                    </p>
-                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{chunk}</p>
-                  </section>
-                ))}
+              {reading.state === 'ready' && (
+                <ReaderText
+                  key={reading.file.id}
+                  chunks={reading.chunks}
+                  asSlides={sections.slides.some((f) => f.id === reading.file.id)}
+                  fileId={reading.file.id}
+                  color={cover}
+                  tint={tint}
+                />
+              )}
             </div>
           </aside>
         </div>
@@ -558,5 +568,149 @@ function SessionVisual({ file, color, tint, onOpen }: { file: BookFile; color: s
         </div>
       )}
     </div>
+  );
+}
+
+const KEYPOINTS_CACHE = 'afterclass-keypoints-v2-';
+
+interface SavedPoints {
+  parts: string[];
+  total: number;
+}
+
+function savedPoints(fileId: string): SavedPoints {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(KEYPOINTS_CACHE + fileId) ?? '') as SavedPoints;
+    if (Array.isArray(saved.parts)) return saved;
+  } catch {
+    // Nothing saved yet.
+  }
+  return { parts: [], total: 1 };
+}
+
+/**
+ * A file's text rewritten by the AI as headings and bullets, a part at a time so each request
+ * stays short. Finished parts are kept in this browser, so a retry carries on where it stopped.
+ */
+function useKeyPoints(fileId: string, wanted: boolean) {
+  const [saved, setSaved] = useState<SavedPoints>(() =>
+    typeof window === 'undefined' ? { parts: [], total: 1 } : savedPoints(fileId),
+  );
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!wanted) return;
+    const controller = new AbortController();
+    const fetchPart = async (part: number) => {
+      const res = await fetch('/api/backend/keypoints', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: fileId, part }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(100_000)]),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      return (await res.json()) as { text: string; parts: number };
+    };
+    const run = async () => {
+      let { parts, total } = savedPoints(fileId);
+      try {
+        while (parts.length < total) {
+          // The AI service often fails once and then works, so each part gets a second try.
+          const data = await fetchPart(parts.length).catch(() => fetchPart(parts.length));
+          parts = [...parts, data.text];
+          total = data.parts;
+          window.localStorage.setItem(KEYPOINTS_CACHE + fileId, JSON.stringify({ parts, total }));
+          setSaved({ parts, total });
+        }
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    };
+    void run();
+    return () => controller.abort();
+  }, [fileId, wanted, attempt]);
+
+  const retry = () => {
+    setFailed(false);
+    setAttempt((n) => n + 1);
+  };
+  const state = failed ? 'error' : saved.parts.length >= saved.total ? 'done' : 'working';
+  return { text: saved.parts.filter(Boolean).join('\n\n'), state, retry };
+}
+
+/** The reader's text: slide files as AI-written key points, other files as saved. */
+function ReaderText({
+  chunks,
+  asSlides,
+  fileId,
+  color,
+  tint,
+}: {
+  chunks: string[];
+  asSlides: boolean;
+  fileId: string;
+  color: string;
+  tint: string;
+}) {
+  const [asSaved, setAsSaved] = useState(false);
+  const cards = useMemo(() => (asSlides ? slideCards(chunks) : []), [asSlides, chunks]);
+  const points = useKeyPoints(fileId, asSlides);
+  // While the AI is down or still on the first part, the tidied slide text stands in.
+  const rewritten = asSlides && !asSaved && points.text !== '';
+  const bulleted = cards.length > 0 && !asSaved && !rewritten;
+
+  return (
+    <>
+      {cards.length > 0 && (
+        <button onClick={() => setAsSaved(!asSaved)} className="mb-4 text-xs font-medium text-slate-500 underline">
+          {asSaved ? 'Show key points' : 'Show the text as saved'}
+        </button>
+      )}
+      {asSlides && !asSaved && (
+        <div className="mb-3 text-xs text-stone-500">
+          {points.state === 'working' && (
+            <p className="flex items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> Writing key points…
+            </p>
+          )}
+          {points.state === 'error' && (
+            <p role="alert" className="text-red-700">
+              The AI couldn’t finish the key points.{' '}
+              <button onClick={points.retry} className="font-medium underline">Try again</button>
+            </p>
+          )}
+          {points.state === 'done' && points.text && <p>Key points written by AI from the slide text. Check anything important.</p>}
+        </div>
+      )}
+      {rewritten ? (
+        <div className="markdown-content text-sm">
+          <Prose text={points.text} color={color} tint={tint} onOpenSource={() => {}} />
+        </div>
+      ) : bulleted
+        ? cards.map((card, i) => (
+            <section key={i} className="mb-3 rounded-xl border border-slate-200 p-4" style={{ borderLeft: `4px solid ${color}` }}>
+              {card.number !== null && (
+                <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Slide {card.number}</p>
+              )}
+              <h3 className="text-sm font-bold text-slate-800">{card.title}</h3>
+              {card.bullets.length > 0 && (
+                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-relaxed text-slate-700">
+                  {card.bullets.map((bullet, j) => (
+                    <li key={j}>{bullet}</li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ))
+        : chunks.map((chunk, i) => (
+            <section key={i} className="mb-5">
+              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                Passage {i + 1} of {chunks.length}
+              </p>
+              <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{chunk}</p>
+            </section>
+          ))}
+    </>
   );
 }

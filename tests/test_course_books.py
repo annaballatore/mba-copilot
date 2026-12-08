@@ -431,3 +431,16 @@ def test_session_visual_says_none_when_nothing_draws(monkeypatch: pytest.MonkeyP
     assert client.post("/visual", headers=HEADERS, json={"id": "a b"}).status_code == 400
     monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex({}))
     assert client.post("/visual", headers=HEADERS, json={"id": "gone"}).status_code == 422
+
+
+def test_key_points_are_written_a_part_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each request rewrites a few passages and says how many parts there are."""
+    docs = {"s1": [f"passage {i}" for i in range(5)]}
+    monkeypatch.setattr(backend, "get_pinecone_index", lambda: FakeIndex(docs))
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(backend, "get_openai", lambda: _fake_openai("### A\n- b", seen))
+    result = client.post("/keypoints", headers=HEADERS, json={"id": "s1", "part": 1}).json()
+    assert result == {"text": "### A\n- b", "parts": 2}
+    assert "passage 3" in seen["prompt"] and "passage 0" not in seen["prompt"]
+    past = {"id": "s1", "part": 2}
+    assert client.post("/keypoints", headers=HEADERS, json=past).status_code == 422
