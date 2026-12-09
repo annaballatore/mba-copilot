@@ -28,3 +28,10 @@ test('takes emails from the Canvas course with the class’s name', () => {
     'md4721@columbia.edu',
   ]);
 });
+
+test('adds the emails the student asked for to each class the professor teaches', async () => {
+  const { addedEmailsFor } = await import('./contacts.ts');
+  assert.deepEqual(addedEmailsFor('Marc de Kuyper and Gaia Marchisio'), ['md4721@columbia.edu', 'gm3055@gsb.columbia.edu']);
+  assert.deepEqual(addedEmailsFor('Gaia Marchisio'), ['gm3055@gsb.columbia.edu']);
+  assert.deepEqual(addedEmailsFor('Tom Hafen'), []);
+});

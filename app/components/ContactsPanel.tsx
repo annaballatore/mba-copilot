@@ -2,7 +2,7 @@
 
 import { Loader2, Mail, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { canvasEmailsFor, canvasTeachersFor, type CanvasCourse } from '@/lib/contacts';
+import { addedEmailsFor, canvasEmailsFor, canvasTeachersFor, type CanvasCourse } from '@/lib/contacts';
 import type { Course } from '@/lib/courses';
 
 const FOUND_CACHE = 'afterclass-contacts-found-v4';
@@ -97,7 +97,8 @@ export default function ContactsPanel({ courses, onClose }: { courses: Course[];
               ...canvasEmailsFor(course.folder, saved.canvas ?? []),
               ...teachers.flatMap((t) => (t.email ? [t.email] : [])),
             ];
-            const emails = [...new Set([...fromCanvas, ...(found[course.folder] ?? [])])];
+            const added = addedEmailsFor(course.instructor);
+            const emails = [...new Set([...added, ...fromCanvas, ...(found[course.folder] ?? [])])];
             const hidden = emails.length > 0 ? [] : teachers.filter((t) => !t.email);
             return (
               <section key={course.folder} className="rounded-xl border border-stone-200 p-3">
@@ -113,7 +114,7 @@ export default function ContactsPanel({ courses, onClose }: { courses: Course[];
                         <Mail className="h-3.5 w-3.5 text-stone-400" aria-hidden />
                         <a href={`mailto:${email}`} className="text-blue-700 underline">{email}</a>
                         <span className="text-xs text-stone-400">
-                          {fromCanvas.includes(email) ? 'from Canvas' : 'from the class files'}
+                          {added.includes(email) ? 'from Canvas' : fromCanvas.includes(email) ? 'from Canvas' : 'from the class files'}
                         </span>
                       </li>
                     ))}

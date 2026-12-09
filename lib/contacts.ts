@@ -57,3 +57,17 @@ export function canvasEmailsFor(folder: string, courses: CanvasCourse[]): string
   const wanted = squash(folder);
   return [...new Set(courses.filter((c) => squash(c.name) === wanted).flatMap((c) => c.emails ?? []))];
 }
+
+/**
+ * Emails the student read off Canvas and asked to have added, by professor. They are the
+ * professors' public CBS directory addresses; a professor shows these in every class they teach.
+ */
+export const ADDED_CONTACTS: Record<string, string[]> = {
+  'Marc de Kuyper': ['md4721@columbia.edu'],
+  'Gaia Marchisio': ['gm3055@gsb.columbia.edu'],
+};
+
+export function addedEmailsFor(instructor: string | null): string[] {
+  const professors = professorNames(instructor);
+  return Object.entries(ADDED_CONTACTS).flatMap(([name, emails]) => (isProfessor(name, professors) ? emails : []));
+}
