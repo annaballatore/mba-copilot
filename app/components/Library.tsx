@@ -1,9 +1,10 @@
 'use client';
 
-import { BookOpen, FolderCog, Loader2, MessageCircle, Search, Settings, X } from 'lucide-react';
+import { BookOpen, Contact, FolderCog, Loader2, MessageCircle, Search, Settings, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { courseFolderOf, buildShelves, type Course } from '@/lib/courses';
 import { displayName } from '@/lib/course-files';
+import ContactsPanel from './ContactsPanel';
 import { ago, findByName, type Recent } from '@/lib/library-search';
 
 interface LibraryProps {
@@ -88,6 +89,7 @@ export default function Library({
   const shelves = useMemo(() => buildShelves(courses), [courses]);
   const byFolder = useMemo(() => new Map(courses.map((c) => [c.folder, c])), [courses]);
   const [query, setQuery] = useState('');
+  const [contactsOpen, setContactsOpen] = useState(false);
   const [remote, setRemote] = useState<Remote>({ state: 'idle' });
   const [now] = useState(() => Date.now());
   const trimmed = query.trim();
@@ -170,6 +172,13 @@ export default function Library({
           >
             <FolderCog className="h-4 w-4" aria-hidden />
             Manage materials
+          </button>
+          <button
+            onClick={() => setContactsOpen(true)}
+            className="flex items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 shadow-sm hover:bg-stone-50"
+          >
+            <Contact className="h-4 w-4" aria-hidden />
+            Contacts
           </button>
           <button
             onClick={onSettings}
@@ -337,6 +346,7 @@ export default function Library({
           </section>
         </>
       )}
+      {contactsOpen && <ContactsPanel courses={courses} onClose={() => setContactsOpen(false)} />}
     </div>
   );
 }

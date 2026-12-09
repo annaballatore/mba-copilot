@@ -5,6 +5,7 @@ import {
   FileText,
   FolderCog,
   GraduationCap,
+  Layers,
   Loader2,
   MessageCircle,
   Presentation,
@@ -22,9 +23,11 @@ import ReviewDocument, { Prose } from './ReviewDocument';
 import ReviewVisual from './ReviewVisual';
 import { parseVisual, type Visual } from '@/lib/visuals';
 import { driveSearchUrl, slideCards } from '@/lib/slide-text';
+import { flashcardsFrom } from '@/lib/flashcards';
+import Flashcards from './Flashcards';
 import type { Document } from '../types';
 
-type Tab = 'slides' | 'review' | 'readings' | 'syllabus';
+type Tab = 'slides' | 'review' | 'cards' | 'readings' | 'syllabus';
 
 interface CoursePageProps {
   course: Course;
@@ -50,6 +53,7 @@ interface Reading {
 const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
   { id: 'slides', label: 'Slides & sessions', icon: Presentation },
   { id: 'review', label: 'Quick review', icon: GraduationCap },
+  { id: 'cards', label: 'Flashcards', icon: Layers },
   { id: 'readings', label: 'Readings & cases', icon: ScrollText },
   { id: 'syllabus', label: 'Syllabus', icon: FileText },
 ];
@@ -75,6 +79,7 @@ export default function CoursePage({
   const counts: Record<Tab, number> = {
     slides: sections.slides.length,
     review: sections.review ? 1 : 0,
+    cards: 0,
     readings: sections.readings.length,
     syllabus: sections.syllabus.length,
   };
@@ -119,7 +124,7 @@ export default function CoursePage({
   const choose = async (next: Tab) => {
     setTab(next);
     const saved = sections.review;
-    if (next !== 'review' || !saved || review?.fileId === saved.id || reviewBusy) return;
+    if ((next !== 'review' && next !== 'cards') || !saved || review?.fileId === saved.id || reviewBusy) return;
     setReviewBusy('reading');
     setReviewError(null);
     try {
@@ -211,8 +216,9 @@ export default function CoursePage({
     }
   };
 
-  const list = tab === 'review' ? [] : sections[tab];
-  const emptyText: Record<Exclude<Tab, 'review'>, string> = {
+  const cards = useMemo(() => flashcardsFrom(review?.text ?? ''), [review]);
+  const list = tab === 'review' || tab === 'cards' ? [] : sections[tab];
+  const emptyText: Record<Exclude<Tab, 'review' | 'cards'>, string> = {
     slides: 'No slides or session files found for this class.',
     readings: 'No readings or cases found for this class.',
     syllabus: 'No syllabus found for this class.',
@@ -272,7 +278,7 @@ export default function CoursePage({
               >
                 <Icon className="h-4 w-4" />
                 {label}
-                {id !== 'review' && (
+                {id !== 'review' && id !== 'cards' && (
                   <span className="rounded-full bg-stone-100 px-1.5 text-xs text-stone-600">{counts[id]}</span>
                 )}
               </button>
@@ -297,6 +303,22 @@ export default function CoursePage({
               onWrite={() => void writeReview()}
               onOpenSource={openById}
             />
+          ) : tab === 'cards' ? (
+            !sections.review ? (
+              <p className="rounded-xl border border-dashed border-slate-300 bg-white/70 p-6 text-center text-slate-500">
+                Flashcards come from the Quick Review’s key terms. Write the Quick Review first.
+              </p>
+            ) : reviewBusy ? (
+              <p className="flex items-center justify-center gap-2 py-10 text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Opening…
+              </p>
+            ) : cards.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-300 bg-white/70 p-6 text-center text-slate-500">
+                {reviewError ?? 'This class’s Quick Review has no key terms to turn into cards.'}
+              </p>
+            ) : (
+              <Flashcards key={review?.fileId} cards={cards} color={cover} tint={tint} />
+            )
           ) : list.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-300 bg-white/70 p-6 text-center text-slate-500">
               {emptyText[tab]}
@@ -571,7 +593,7 @@ function SessionVisual({ file, color, tint, onOpen }: { file: BookFile; color: s
   );
 }
 
-const KEYPOINTS_CACHE = 'afterclass-keypoints-v2-';
+const KEYPOINTS_CACHE = 'afterclass-keypoints-v3-';
 
 interface SavedPoints {
   parts: string[];

@@ -444,3 +444,21 @@ def test_key_points_are_written_a_part_at_a_time(monkeypatch: pytest.MonkeyPatch
     assert "passage 3" in seen["prompt"] and "passage 0" not in seen["prompt"]
     past = {"id": "s1", "part": 2}
     assert client.post("/keypoints", headers=HEADERS, json=past).status_code == 422
+
+
+def test_contacts_lists_emails_found_in_syllabi(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only syllabus files are read, and emails come back once per class folder."""
+    docs = [
+        {"id": "a", "filename": "Marketing (Kim Lane) SP2026/Syllabus.pdf"},
+        {"id": "b", "filename": "Marketing (Kim Lane) SP2026/Session 1.pdf"},
+        {"id": "c", "filename": "Finance (Ann Lee) SP2026/Syllabus.pdf"},
+    ]
+    texts = {
+        "a": ["Write Kim.Lane@x.edu or kim.lane@x.edu"],
+        "b": ["other@x.edu"],
+        "c": ["No email"],
+    }
+    monkeypatch.setattr(backend, "list_documents", lambda: docs)
+    monkeypatch.setattr(backend, "_read_chunks", lambda i, first=None: (i, texts[i]))
+    result = client.get("/contacts", headers=HEADERS).json()
+    assert result == {"classes": {"Marketing (Kim Lane) SP2026": ["kim.lane@x.edu"]}}
