@@ -1,0 +1,51 @@
+/**
+ * Matches Canvas teachers to the professors named in a class folder, and merges their emails
+ * with the ones found in the class files. Free of React and Next.js imports so `node --test`
+ * runs it directly.
+ */
+
+export interface CanvasTeacher {
+  name: string;
+  email: string | null;
+}
+
+export interface CanvasCourse {
+  name: string;
+  teachers: CanvasTeacher[];
+}
+
+const squash = (text: string) =>
+  text
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
+
+/** The professors in "Marc de Kuyper and Gaia Marchisio". */
+export function professorNames(instructor: string | null): string[] {
+  return (instructor ?? '')
+    .split(/,|&|\band\b/)
+    .map((n) => n.trim())
+    .filter((n) => n.split(/\s+/).length >= 2);
+}
+
+/** Whether a Canvas teacher is one of the class's professors (same surname and first initial). */
+export function isProfessor(teacher: string, professors: string[]): boolean {
+  const parts = teacher.split(/\s+/);
+  const surname = squash(parts[parts.length - 1] ?? '');
+  return professors.some((p) => {
+    const words = p.split(/\s+/);
+    return squash(words[words.length - 1]) === surname && squash(words[0])[0] === squash(parts[0] ?? '')[0];
+  });
+}
+
+/** The Canvas teachers who teach this class: those in a Canvas course whose teachers include a professor. */
+export function canvasTeachersFor(instructor: string | null, courses: CanvasCourse[]): CanvasTeacher[] {
+  const professors = professorNames(instructor);
+  const found = new Map<string, CanvasTeacher>();
+  for (const course of courses) {
+    for (const teacher of course.teachers) {
+      if (isProfessor(teacher.name, professors)) found.set(squash(teacher.name), teacher);
+    }
+  }
+  return [...found.values()];
+}

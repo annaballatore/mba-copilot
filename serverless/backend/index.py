@@ -16,6 +16,7 @@ import random
 import re
 import string
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Annotated, Any, cast
@@ -2167,31 +2168,159 @@ async def key_points(request: dict[str, Any]) -> dict[str, Any]:
 
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", re.IGNORECASE)
+# MBA student assistants have addresses like "jsmith27": a name plus their graduation year.
+_STUDENT_EMAIL = re.compile(r"^[a-z._-]+(?:2[4-9]|30)@")
+# Shared mailboxes and publishers' addresses are not a professor's.
+_NOT_A_PERSON = re.compile(
+    r"support|info@|permission|casework|techsup|stusup|editor|example|address@|your@|uni@"
+    r"|statisticsta|noreply|help@|service@|sales@|press@|news"
+)
+_UNI = re.compile(r"^([a-z]{2,3})\d{4}$")
+_TERM_AT_END = re.compile(r"\(([^()]*)\)\s*(?:SP|SU|FA|WI)\d{4}\s*$")
+
+
+def _squash(text: str) -> str:
+    """Lower-case letters and digits only, so file and class names compare across spellings."""
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", text.lower()))
+
+
+def _professors(folder: str) -> list[str]:
+    """The professors named in a class folder, like 'Marc de Kuyper and Gaia Marchisio'."""
+    found = _TERM_AT_END.search(folder)
+    names = re.split(r",|&|\band\b", found.group(1)) if found else []
+    return [n.strip() for n in names if len(n.split()) >= 2]
+
+
+def _is_theirs(email: str, name: str) -> bool:
+    """Whether an address plausibly belongs to this professor, judged from the name alone."""
+    local = email.split("@")[0]
+    tokens = [_squash(t) for t in name.split()]
+    first, last = tokens[0], tokens[-1]
+    squashed = _squash(local)
+    if len(last) >= 4 and last in squashed:
+        return True
+    if len(first) >= 4 and squashed in {first + last[0], first + last, last + first[0]}:
+        return True
+    uni = _UNI.match(local)
+    initials = {t[0] for t in tokens}
+    return bool(uni) and sum(c in initials for c in uni.group(1)) >= 2
+
+
+def _is_syllabus(filename: str) -> bool:
+    return "syllab" in filename.rsplit("/", 1)[-1].lower()
 
 
 @app.get("/contacts")
 async def contacts() -> dict[str, Any]:
-    """The email addresses printed in each class's syllabus, by class folder."""
+    """Each class's professors' email addresses, by class folder.
+
+    An address counts when it fits a professor's name, or is printed in the class's syllabus.
+    A professor's address is shown for every class they teach. Student assistants, shared
+    mailboxes and the authors of readings are left out.
+    """
     docs = await asyncio.to_thread(list_documents)
-    syllabi = [
+    files = [
         d
         for d in docs
-        if "syllab" in str(d.get("filename", "")).lower() and "/" in str(d["filename"])
+        if "/" in str(d.get("filename", "")) and not str(d["filename"]).endswith(REVIEW_FILE_NAME)
     ]
 
-    def emails_in(doc: dict[str, Any]) -> tuple[str, set[str]]:
-        folder = str(doc["filename"]).split("/")[0]
+    def emails_in(doc: dict[str, Any]) -> tuple[str, bool, set[str]]:
+        filename = str(doc["filename"])
         try:
-            text = "\n".join(_read_chunks(str(doc["id"]), 6)[1])
+            text = "\n".join(_read_chunks(str(doc["id"]), 4)[1])
         except Exception:
-            logger.warning("Couldn't read a syllabus for emails", exc_info=True)
-            return folder, set()
-        return folder, {e.lower() for e in _EMAIL.findall(text)}
+            logger.warning("Couldn't read a file for emails", exc_info=True)
+            return filename, False, set()
+        found = {e.lower() for e in _EMAIL.findall(text)}
+        found = {e for e in found if not _STUDENT_EMAIL.match(e) and not _NOT_A_PERSON.search(e)}
+        return filename, _is_syllabus(filename), found
 
-    found: dict[str, set[str]] = {}
-    for folder, emails in await asyncio.gather(*(asyncio.to_thread(emails_in, d) for d in syllabi)):
-        found.setdefault(folder, set()).update(emails)
-    return {"classes": {folder: sorted(emails) for folder, emails in found.items() if emails}}
+    scanned = await asyncio.gather(*(asyncio.to_thread(emails_in, d) for d in files))
+    by_professor: dict[str, set[str]] = {}
+    from_syllabus: dict[str, set[str]] = {}
+    for filename, syllabus, emails in scanned:
+        folder = filename.split("/")[0]
+        if syllabus:
+            from_syllabus.setdefault(folder, set()).update(emails)
+        for name in _professors(folder):
+            by_professor.setdefault(name, set()).update(e for e in emails if _is_theirs(e, name))
+    result: dict[str, list[str]] = {}
+    for folder in {str(d["filename"]).split("/")[0] for d in files}:
+        names = _professors(folder)
+        # A professor's address found in any class is shown wherever they teach.
+        theirs = {e for n in names for e in by_professor.get(n, set())}
+        # Folded in by surname so "Gaia Marchisio" matches across her classes.
+        mine = {
+            e
+            for other, emails in by_professor.items()
+            for e in emails
+            if any(_squash(other) == _squash(n) for n in names)
+        }
+        combined = theirs | mine | from_syllabus.get(folder, set())
+        if combined:
+            result[folder] = sorted(combined)
+    return {"classes": result}
+
+
+@app.get("/canvas/teachers")
+async def canvas_teachers() -> dict[str, Any]:
+    """Each Canvas course's teachers, with an email only when Canvas shows one to this student."""
+    base, token = _require_canvas()
+    excluded = _canvas_excluded_words()
+    result: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=CANVAS_TIMEOUT_SECONDS) as client:
+            seen: set[int] = set()
+            for state in ("active", "completed"):
+                listed = await _canvas_pages(
+                    client,
+                    base,
+                    token,
+                    "/api/v1/courses",
+                    {"enrollment_state": state, "per_page": 100, "include[]": ["teachers"]},
+                )
+                for course in listed:
+                    course_id, name = course.get("id"), course.get("name")
+                    if (
+                        not isinstance(course_id, int)
+                        or course_id in seen
+                        or not isinstance(name, str)
+                    ):
+                        continue
+                    seen.add(course_id)
+                    if any(word in name.lower() for word in excluded):
+                        continue
+                    teachers = await _course_teachers(client, base, token, course_id, course)
+                    result.append({"name": name, "teachers": teachers})
+    except httpx.HTTPError as e:
+        raise _canvas_error(e) from e
+    return {"courses": result}
+
+
+async def _course_teachers(
+    client: httpx.AsyncClient, base: str, token: str, course_id: int, course: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The teachers of one course; falls back to the names Canvas lists when emails are hidden."""
+    try:
+        users = await _canvas_pages(
+            client,
+            base,
+            token,
+            f"/api/v1/courses/{course_id}/users",
+            {"enrollment_type[]": ["teacher"], "include[]": ["email"], "per_page": 100},
+        )
+    except httpx.HTTPError:
+        users = course.get("teachers") or []
+    teachers = []
+    for user in users:
+        name = user.get("name") or user.get("display_name")
+        email = user.get("email")
+        if isinstance(name, str) and name:
+            teachers.append(
+                {"name": name, "email": email if isinstance(email, str) and email else None}
+            )
+    return teachers
 
 
 _SLIDE_SPAN = re.compile(r"\d{1,3}(?:\u2013\d{1,3})?")

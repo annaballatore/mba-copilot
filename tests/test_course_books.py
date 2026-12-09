@@ -446,19 +446,60 @@ def test_key_points_are_written_a_part_at_a_time(monkeypatch: pytest.MonkeyPatch
     assert client.post("/keypoints", headers=HEADERS, json=past).status_code == 422
 
 
-def test_contacts_lists_emails_found_in_syllabi(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only syllabus files are read, and emails come back once per class folder."""
+def test_contacts_match_professors_and_leave_out_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Emails fitting a professor's name are kept, shown in each of their classes."""
     docs = [
-        {"id": "a", "filename": "Marketing (Kim Lane) SP2026/Syllabus.pdf"},
-        {"id": "b", "filename": "Marketing (Kim Lane) SP2026/Session 1.pdf"},
-        {"id": "c", "filename": "Finance (Ann Lee) SP2026/Syllabus.pdf"},
+        {"id": "a", "filename": "Marketing (Kristen Lane) SP2026/Syllabus.pdf"},
+        {"id": "b", "filename": "Marketing (Kristen Lane) SP2026/Session 1.pdf"},
+        {"id": "c", "filename": "Family A (Gaia Marchisio) FA2026/Slides.pdf"},
+        {"id": "d", "filename": "Family B (Gaia Marchisio) SU2026/Slides.pdf"},
     ]
     texts = {
-        "a": ["Write Kim.Lane@x.edu or kim.lane@x.edu"],
-        "b": ["other@x.edu"],
-        "c": ["No email"],
+        "a": ["Write kel2167@columbia.edu, TA: jchen27@x.edu, helpdesk support@x.edu"],
+        "b": ["Author: j.smith@journal.com, aa249@duke.edu"],
+        "c": ["Reach Gaia at gm3055@gsb.columbia.edu"],
+        "d": ["Nothing here"],
     }
     monkeypatch.setattr(backend, "list_documents", lambda: docs)
     monkeypatch.setattr(backend, "_read_chunks", lambda i, first=None: (i, texts[i]))
     result = client.get("/contacts", headers=HEADERS).json()
-    assert result == {"classes": {"Marketing (Kim Lane) SP2026": ["kim.lane@x.edu"]}}
+    assert result == {
+        "classes": {
+            "Marketing (Kristen Lane) SP2026": ["kel2167@columbia.edu"],
+            "Family A (Gaia Marchisio) FA2026": ["gm3055@gsb.columbia.edu"],
+            "Family B (Gaia Marchisio) SU2026": ["gm3055@gsb.columbia.edu"],
+        }
+    }
+
+
+def test_canvas_teachers_lists_names_and_only_shared_emails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each course's teachers come back; an email is given only when Canvas shows one."""
+    monkeypatch.setenv("CANVAS_URL", "https://canvas.example.edu")
+    monkeypatch.setenv("CANVAS_TOKEN", "t")
+
+    async def fake_pages(
+        client: Any, base: str, token: str, path: str, params: dict[str, Any]
+    ) -> list[Any]:
+        if path == "/api/v1/courses":
+            return (
+                [{"id": 1, "name": "Marketing SP2026"}]
+                if params["enrollment_state"] == "active"
+                else []
+            )
+        return [{"name": "Kristen Lane", "email": "kel2167@columbia.edu"}, {"name": "Pat Ta"}]
+
+    monkeypatch.setattr(backend, "_canvas_pages", fake_pages)
+    result = client.get("/canvas/teachers", headers=HEADERS).json()
+    assert result == {
+        "courses": [
+            {
+                "name": "Marketing SP2026",
+                "teachers": [
+                    {"name": "Kristen Lane", "email": "kel2167@columbia.edu"},
+                    {"name": "Pat Ta", "email": None},
+                ],
+            }
+        ]
+    }
