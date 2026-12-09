@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canvasTeachersFor, isProfessor, professorNames } from './contacts.ts';
+import { canvasEmailsFor, canvasTeachersFor, isProfessor, professorNames } from './contacts.ts';
 
 test('splits professors named in a class', () => {
   assert.deepEqual(professorNames('Marc de Kuyper and Gaia Marchisio'), ['Marc de Kuyper', 'Gaia Marchisio']);
@@ -17,4 +17,14 @@ test('matches a Canvas teacher to a professor by surname and first initial', () 
 test('finds only the class professors among a course’s teachers', () => {
   const courses = [{ name: 'M', teachers: [{ name: 'Kristen Lane', email: 'k@x.edu' }, { name: 'Pat Ta', email: null }] }];
   assert.deepEqual(canvasTeachersFor('Kristen Lane', courses), [{ name: 'Kristen Lane', email: 'k@x.edu' }]);
+});
+
+test('takes emails from the Canvas course with the class’s name', () => {
+  const courses = [
+    { name: 'AI in the Private Firm (Marc de Kuyper and Gaia Marchisio) FA2026', teachers: [], emails: ['md4721@columbia.edu'] },
+    { name: 'Marketing', teachers: [], emails: ['x@y.edu'] },
+  ];
+  assert.deepEqual(canvasEmailsFor('AI in the Private Firm (Marc de Kuyper and Gaia Marchisio) FA2026', courses), [
+    'md4721@columbia.edu',
+  ]);
 });

@@ -472,6 +472,15 @@ def test_contacts_match_professors_and_leave_out_the_rest(monkeypatch: pytest.Mo
     }
 
 
+def test_syllabus_page_emails_are_read_and_assistants_left_out() -> None:
+    """Emails come from a Canvas syllabus page's text and links; student assistants don't."""
+    html = (
+        "<p><strong>Email:</strong> <a href='mailto:md4721@columbia.edu'>md4721@columbia.edu</a></p>"
+        "<p>Email: gm3055&#64;gsb.columbia.edu</p><p>TA: jsmith27@gsb.columbia.edu</p>"
+    )
+    assert backend._emails_in_html(html) == ["gm3055@gsb.columbia.edu", "md4721@columbia.edu"]
+
+
 def test_canvas_teachers_lists_names_and_only_shared_emails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -484,7 +493,13 @@ def test_canvas_teachers_lists_names_and_only_shared_emails(
     ) -> list[Any]:
         if path == "/api/v1/courses":
             return (
-                [{"id": 1, "name": "Marketing SP2026"}]
+                [
+                    {
+                        "id": 1,
+                        "name": "Marketing SP2026",
+                        "syllabus_body": "Mail kel2167@columbia.edu",
+                    }
+                ]
                 if params["enrollment_state"] == "active"
                 else []
             )
@@ -496,6 +511,7 @@ def test_canvas_teachers_lists_names_and_only_shared_emails(
         "courses": [
             {
                 "name": "Marketing SP2026",
+                "emails": ["kel2167@columbia.edu"],
                 "teachers": [
                     {"name": "Kristen Lane", "email": "kel2167@columbia.edu"},
                     {"name": "Pat Ta", "email": None},

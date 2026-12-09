@@ -12,6 +12,8 @@ export interface CanvasTeacher {
 export interface CanvasCourse {
   name: string;
   teachers: CanvasTeacher[];
+  /** Emails printed on the course's Canvas syllabus page. */
+  emails?: string[];
 }
 
 const squash = (text: string) =>
@@ -48,4 +50,10 @@ export function canvasTeachersFor(instructor: string | null, courses: CanvasCour
     }
   }
   return [...found.values()];
+}
+
+/** The emails on the Canvas syllabus page of the course that is this class (same name). */
+export function canvasEmailsFor(folder: string, courses: CanvasCourse[]): string[] {
+  const wanted = squash(folder);
+  return [...new Set(courses.filter((c) => squash(c.name) === wanted).flatMap((c) => c.emails ?? []))];
 }

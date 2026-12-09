@@ -2,10 +2,10 @@
 
 import { Loader2, Mail, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { canvasTeachersFor, type CanvasCourse } from '@/lib/contacts';
+import { canvasEmailsFor, canvasTeachersFor, type CanvasCourse } from '@/lib/contacts';
 import type { Course } from '@/lib/courses';
 
-const FOUND_CACHE = 'afterclass-contacts-found-v3';
+const FOUND_CACHE = 'afterclass-contacts-found-v4';
 const OWN_CACHE = 'afterclass-contacts-own-v1';
 
 type Found = Record<string, string[]>;
@@ -93,8 +93,12 @@ export default function ContactsPanel({ courses, onClose }: { courses: Course[];
           )}
           {courses.map((course) => {
             const teachers = canvasTeachersFor(course.instructor, saved.canvas ?? []);
-            const emails = [...new Set([...(found[course.folder] ?? []), ...teachers.flatMap((t) => (t.email ? [t.email] : []))])];
-            const hidden = teachers.filter((t) => !t.email);
+            const fromCanvas = [
+              ...canvasEmailsFor(course.folder, saved.canvas ?? []),
+              ...teachers.flatMap((t) => (t.email ? [t.email] : [])),
+            ];
+            const emails = [...new Set([...fromCanvas, ...(found[course.folder] ?? [])])];
+            const hidden = emails.length > 0 ? [] : teachers.filter((t) => !t.email);
             return (
               <section key={course.folder} className="rounded-xl border border-stone-200 p-3">
                 <h3 className="text-sm font-bold text-stone-800">{course.title}</h3>
@@ -108,7 +112,9 @@ export default function ContactsPanel({ courses, onClose }: { courses: Course[];
                       <li key={email} className="flex items-center gap-2 text-sm">
                         <Mail className="h-3.5 w-3.5 text-stone-400" aria-hidden />
                         <a href={`mailto:${email}`} className="text-blue-700 underline">{email}</a>
-                        <span className="text-xs text-stone-400">from the class files</span>
+                        <span className="text-xs text-stone-400">
+                          {fromCanvas.includes(email) ? 'from Canvas' : 'from the class files'}
+                        </span>
                       </li>
                     ))}
                   </ul>

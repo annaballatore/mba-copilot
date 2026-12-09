@@ -19,6 +19,7 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from html import unescape
 from typing import TYPE_CHECKING, Annotated, Any, cast
 from urllib.parse import urlparse
 
@@ -2263,6 +2264,19 @@ async def contacts() -> dict[str, Any]:
     return {"classes": result}
 
 
+def _emails_in_html(html: str) -> list[str]:
+    """Professors' emails on a Canvas syllabus page, from its links and its text.
+
+    Student assistants (a name plus graduation year) and shared mailboxes are left out.
+    """
+    text = unescape(re.sub(r"<[^>]+>", " ", html))
+    found = {
+        e.lower()
+        for e in _EMAIL.findall(text + " " + " ".join(re.findall(r"mailto:([^\"'>?]+)", html)))
+    }
+    return sorted(e for e in found if not _STUDENT_EMAIL.match(e) and not _NOT_A_PERSON.search(e))
+
+
 @app.get("/canvas/teachers")
 async def canvas_teachers() -> dict[str, Any]:
     """Each Canvas course's teachers, with an email only when Canvas shows one to this student."""
@@ -2278,7 +2292,11 @@ async def canvas_teachers() -> dict[str, Any]:
                     base,
                     token,
                     "/api/v1/courses",
-                    {"enrollment_state": state, "per_page": 100, "include[]": ["teachers"]},
+                    {
+                        "enrollment_state": state,
+                        "per_page": 100,
+                        "include[]": ["teachers", "syllabus_body"],
+                    },
                 )
                 for course in listed:
                     course_id, name = course.get("id"), course.get("name")
@@ -2292,7 +2310,8 @@ async def canvas_teachers() -> dict[str, Any]:
                     if any(word in name.lower() for word in excluded):
                         continue
                     teachers = await _course_teachers(client, base, token, course_id, course)
-                    result.append({"name": name, "teachers": teachers})
+                    emails = _emails_in_html(str(course.get("syllabus_body") or ""))
+                    result.append({"name": name, "teachers": teachers, "emails": emails})
     except httpx.HTTPError as e:
         raise _canvas_error(e) from e
     return {"courses": result}
